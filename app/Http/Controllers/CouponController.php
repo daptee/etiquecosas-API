@@ -7,7 +7,9 @@ use App\Models\Coupon;
 use App\Models\Category;
 use App\Models\Product;
 use Illuminate\Http\Request;
+use Carbon\Carbon;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Validator;
 use Illuminate\Validation\Rule;
 use App\Traits\FindObject;
@@ -52,8 +54,13 @@ class CouponController extends Controller
                 'tiered_discounts',
                 'flash_enabled'
             )
-            ->with('status', 'categories:id', 'products:id')
-            ->withCount('salesMany as sales_count');
+            ->with('status', 'categories:id', 'products:id');
+
+        $period = $this->metricsPeriod($request);
+        if ($period instanceof \Illuminate\Http\JsonResponse) {
+            return $period;
+        }
+        $this->withPeriodCount($query, $period);
 
         if ($search) {
             $query->where(function ($q) use ($search) {
@@ -103,8 +110,13 @@ class CouponController extends Controller
         return $this->success($coupons->items(), 'Cupones obtenidos', $metaData);
     }
 
-    public function show($id)
+    public function show(Request $request, $id)
     {
+        $period = $this->metricsPeriod($request);
+        if ($period instanceof \Illuminate\Http\JsonResponse) {
+            return $period;
+        }
+
         $coupon = $this->findObject(Coupon::class, $id, [
             'id',
             'name',
@@ -129,7 +141,9 @@ class CouponController extends Controller
         ]);
 
         $coupon->load('categories:id', 'products:id');
-        $coupon->loadCount('salesMany as sales_count');
+        $coupon->loadCount(['salesMany as sales_count' => function ($q) use ($period) {
+            $this->applyPeriod($q, $period);
+        }]);
         $this->logAudit(Auth::user(), 'Get Coupon Details', $id, $coupon);
 
         return $this->success($coupon, 'Cupon obtenido');
@@ -414,5 +428,163 @@ class CouponController extends Controller
         ];
 
         return $this->success($response, 'Cupón válido');
+    }
+
+    /** Cancelado, Pendiente de pago y Pago rechazado: no son usos reales (igual que en validateCoupon). */
+    private const NOT_COUNTED_STATUSES = [5, 8, 9];
+
+    /**
+     * Métricas de uso de un cupón separadas por período (ver CUPONES_METRICAS_POR_PERIODO.md).
+     * Un mismo código se reutiliza año a año (Hot Sale, Black Friday, Cyber...),
+     * así que las métricas se filtran por rango y se desglosan por año o mes.
+     */
+    public function metrics(Request $request, $id)
+    {
+        $validator = Validator::make($request->all(), [
+            'group_by' => 'nullable|in:year,month,none',
+        ]);
+        if ($validator->fails()) {
+            return $this->validationError($validator->errors());
+        }
+
+        $period = $this->metricsPeriod($request);
+        if ($period instanceof \Illuminate\Http\JsonResponse) {
+            return $period;
+        }
+
+        $coupon = $this->findObject(Coupon::class, $id, ['id', 'name', 'code', 'date_from', 'date_to']);
+
+        // "current" = la vigencia cargada hoy en el cupón.
+        if ($period && $period['mode'] === 'current') {
+            $period = ['mode' => 'range', 'from' => $coupon->date_from, 'to' => $coupon->date_to];
+        }
+
+        $base = function () use ($coupon, $period) {
+            $q = DB::table('coupon_sale as cs')
+                ->join('sales as s', 's.id', '=', 'cs.sale_id')
+                ->where('cs.coupon_id', $coupon->id);
+            $this->applyPeriod($q, $period, 's.created_at');
+            return $q;
+        };
+
+        $aggregates = 'COUNT(DISTINCT s.id) as uses,
+            COALESCE(SUM(cs.discount_amount), 0) as discount_total,
+            COALESCE(SUM(s.total), 0) as sales_total,
+            COUNT(DISTINCT s.client_id) as unique_clients,
+            MIN(s.created_at) as first_use_at,
+            MAX(s.created_at) as last_use_at';
+
+        $totals = $base()->whereNotIn('s.sale_status_id', self::NOT_COUNTED_STATUSES)
+            ->selectRaw($aggregates)->first();
+        $excluded = $base()->whereIn('s.sale_status_id', self::NOT_COUNTED_STATUSES)
+            ->distinct()->count('s.id');
+
+        $groupBy = $request->query('group_by', 'year');
+        $periods = [];
+        if ($groupBy !== 'none') {
+            $format = $groupBy === 'month' ? '%Y-%m' : '%Y';
+            // Las fechas se guardan en UTC; Argentina no tiene horario de verano (-03:00 fijo).
+            $key = "DATE_FORMAT(DATE_SUB(s.created_at, INTERVAL 3 HOUR), '{$format}')";
+            $periods = $base()->whereNotIn('s.sale_status_id', self::NOT_COUNTED_STATUSES)
+                ->selectRaw("{$key} as period, {$aggregates}")
+                ->groupBy(DB::raw($key))
+                ->orderBy('period')
+                ->get()
+                ->map(fn($row) => ['period' => $row->period] + $this->formatMetrics($row))
+                ->all();
+        }
+
+        $toAr = fn($d) => $d ? Carbon::parse($d, 'UTC')->setTimezone('America/Argentina/Buenos_Aires')->toIso8601String() : null;
+
+        return $this->success([
+            'coupon' => [
+                'id' => $coupon->id,
+                'name' => $coupon->name,
+                'code' => $coupon->code,
+                'date_from' => $coupon->date_from,
+                'date_to' => $coupon->date_to,
+            ],
+            'range' => [
+                'from' => $toAr($period['from'] ?? null),
+                'to' => $toAr($period['to'] ?? null),
+            ],
+            'group_by' => $groupBy,
+            'totals' => $this->formatMetrics($totals) + ['excluded_count' => $excluded],
+            'periods' => $periods,
+        ], 'Métricas del cupón obtenidas');
+    }
+
+    /**
+     * Período pedido: ?period=current (vigencia actual del cupón) o
+     * ?from_date / ?to_date (YYYY-MM-DD, hora Argentina). Null = histórico completo.
+     *
+     * @return array|null|\Illuminate\Http\JsonResponse
+     */
+    private function metricsPeriod(Request $request)
+    {
+        $validator = Validator::make($request->all(), [
+            'period' => 'nullable|in:current,all',
+            'from_date' => 'nullable|date',
+            'to_date' => 'nullable|date' . ($request->query('from_date') ? '|after_or_equal:from_date' : ''),
+        ]);
+        if ($validator->fails()) {
+            return $this->validationError($validator->errors());
+        }
+
+        if ($request->query('period') === 'current') {
+            return ['mode' => 'current'];
+        }
+
+        $tz = 'America/Argentina/Buenos_Aires';
+        $from = $request->query('from_date')
+            ? Carbon::parse($request->query('from_date'), $tz)->startOfDay()->setTimezone('UTC') : null;
+        $to = $request->query('to_date')
+            ? Carbon::parse($request->query('to_date'), $tz)->endOfDay()->setTimezone('UTC') : null;
+
+        return ($from || $to) ? ['mode' => 'range', 'from' => $from, 'to' => $to] : null;
+    }
+
+    /** Filtra las ventas por fecha de compra (sales.created_at) según el período. */
+    private function applyPeriod($query, ?array $period, string $column = 'sales.created_at'): void
+    {
+        if (!$period) {
+            return;
+        }
+        if ($period['mode'] === 'current') {
+            // Subconsulta correlacionada con la fila del cupón (listado / detalle).
+            $query->whereColumn($column, '>=', 'coupons.date_from')
+                ->whereColumn($column, '<=', 'coupons.date_to');
+            return;
+        }
+        if ($period['from']) {
+            $query->where($column, '>=', $period['from']);
+        }
+        if ($period['to']) {
+            $query->where($column, '<=', $period['to']);
+        }
+    }
+
+    private function withPeriodCount($query, ?array $period): void
+    {
+        $query->withCount(['salesMany as sales_count' => function ($q) use ($period) {
+            $this->applyPeriod($q, $period);
+        }]);
+    }
+
+    private function formatMetrics($row): array
+    {
+        $uses = (int) ($row->uses ?? 0);
+        $salesTotal = round((float) ($row->sales_total ?? 0), 2);
+        $toAr = fn($d) => $d ? Carbon::parse($d, 'UTC')->setTimezone('America/Argentina/Buenos_Aires')->toIso8601String() : null;
+
+        return [
+            'uses' => $uses,
+            'discount_total' => round((float) ($row->discount_total ?? 0), 2),
+            'sales_total' => $salesTotal,
+            'average_ticket' => $uses > 0 ? round($salesTotal / $uses, 2) : 0,
+            'unique_clients' => (int) ($row->unique_clients ?? 0),
+            'first_use_at' => $toAr($row->first_use_at ?? null),
+            'last_use_at' => $toAr($row->last_use_at ?? null),
+        ];
     }
 }
