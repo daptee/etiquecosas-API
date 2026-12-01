@@ -405,6 +405,7 @@ Route::middleware('jwt.auth')->prefix('products')->group(function () {
 // Coupon 
 Route::middleware('jwt.auth')->prefix('coupons')->group(function () {
     Route::get('/', [CouponController::class, 'index']);
+    Route::get('/{id}/metrics', [CouponController::class, 'metrics']);
     Route::get('/{id}', [CouponController::class, 'show']);
     Route::post('/', [CouponController::class, 'store']);
     Route::put('/{id}', [CouponController::class, 'update']);

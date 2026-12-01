@@ -6,7 +6,7 @@
   <meta http-equiv="x-ua-compatible" content="ie=edge">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="format-detection" content="telephone=no, date=no, address=no, email=no">
-  <title>Pedido retirado</title>
+  <title>{{ $isRetired ? 'Pedido retirado' : 'Pedido entregado' }}</title>
   <link href="https://fonts.googleapis.com/css?family=Montserrat:300,400,500,600,700&display=swap" rel="stylesheet" media="screen">
   <style>
     .hover-underline:hover { text-decoration: underline !important; }
@@ -18,7 +18,7 @@
   </style>
 </head>
 <body style="margin: 0; width: 100%; padding: 0; word-break: break-word; -webkit-font-smoothing: antialiased; background-color: #ECEFF1;">
-  <div role="article" aria-roledescription="email" aria-label="Pedido retirado" lang="es" style="font-family: 'Montserrat', sans-serif; mso-line-height-rule: exactly;">
+  <div role="article" aria-roledescription="email" aria-label="{{ $isRetired ? 'Pedido retirado' : 'Pedido entregado' }}" lang="es" style="font-family: 'Montserrat', sans-serif; mso-line-height-rule: exactly;">
     <table style="width: 100%; font-family: Montserrat, -apple-system, 'Segoe UI', sans-serif;" cellpadding="0" cellspacing="0" role="presentation">
       <tr>
         <td align="center" style="background-color: #ECEFF1;">
@@ -43,7 +43,7 @@
                       <p style="font-family:'Montserrat', sans-serif; margin-bottom:0; font-size:20px; font-weight:600;">Hola</p>
                       <p style="font-family:'Montserrat', sans-serif; margin-top:0; font-size:24px; font-weight:700; color:#EBA4AB;">{{ $sale->client->name }} {{ $sale->client->lastname }}</p>
 
-                      @if($sale->shipping_method_id == 1)
+                      @if($isRetired)
                         <p style="margin-top:16px; font-size:18px; font-weight:600;">¡Tu pedido <span style="color:#EBA4AB;">#{{ $sale->id }}</span> ya fue retirado en nuestro local! 🎉</p>
                       @else
                         <p style="margin-top:16px; font-size:18px; font-weight:600;">¡Tu pedido <span style="color:#EBA4AB;">#{{ $sale->id }}</span> ya fue entregado! 🎉</p>
