@@ -69,7 +69,8 @@ class PdfDesignImportService
         $content = self::extractConcatenatedContent($raw);
         $primitives = PdfContentStreamParser::parse($content);
 
-        [$rects, $images, $texts] = self::splitByType($primitives);
+        [$rects, $images, $texts, $svgFrames] = self::splitByType($primitives);
+        $fontAscentRatio = self::extractFontAscentRatio($raw);
 
         // Una hoja de etiquetas casi siempre tiene un rect que cubre (casi)
         // toda la página de fondo — eso es el color de la HOJA, no un
@@ -118,6 +119,19 @@ class PdfDesignImportService
             }
         }
 
+        // Caja real del <img> de cada SVG (ver PdfContentStreamParser,
+        // 'svgframe') — solo si cae ENTERA dentro de la celda: las celdas
+        // "spot" no tienen fondo propio (el "fondo" que se detecta ahí es el
+        // contorno del propio dibujo, más chico que el <img>) y se siguen
+        // resolviendo como antes, en ProductPdfDesignController::applySpotLabelShape.
+        $svgFramesByCell = [];
+        foreach ($svgFrames as $frame) {
+            $cellIdx = self::findSmallestContainingRect($cellRects, $frame['x'] + $frame['w'] / 2, $frame['y'] + $frame['h'] / 2);
+            if ($cellIdx !== null && self::rectContains($cellRects[$cellIdx], $frame)) {
+                $svgFramesByCell[$cellIdx][] = $frame;
+            }
+        }
+
         $elements = [];
         $cellRecords = [];
         $layoutGroups = [];
@@ -129,8 +143,15 @@ class PdfDesignImportService
 
             // El ícono real (imagen `Do`) tiene prioridad sobre los trazos
             // vectoriales sueltos — si hay ambos en la misma celda, es raro,
-            // pero la imagen da una caja más confiable.
-            $iconBoxes = !empty($imagesByCell[$idx]) ? $imagesByCell[$idx] : ($iconFragmentsByCell[$idx] ?? []);
+            // pero la imagen da una caja más confiable. Para un SVG, la caja
+            // del <img> (svgframe) va antes que el contorno de sus trazos:
+            // es la caja que de verdad ocupaba en el HTML legacy, igual en
+            // todas las celdas de la misma sección.
+            $iconBoxes = !empty($imagesByCell[$idx])
+                ? $imagesByCell[$idx]
+                : (!empty($svgFramesByCell[$idx])
+                    ? (!empty($iconFragmentsByCell[$idx]) ? $svgFramesByCell[$idx] : [])
+                    : ($iconFragmentsByCell[$idx] ?? []));
             $iconBox = !empty($iconBoxes) ? self::combineBoxes($iconBoxes) : null;
             if ($iconBox) {
                 $cellElements[] = self::iconBoxToElement($iconBoxes, $pageHeightPt);
@@ -150,10 +171,18 @@ class PdfDesignImportService
             // cuando la celda tiene AMBOS (ícono y texto) — se arma con la
             // misma separación/lado que ya se detectó recién arriba para no
             // superponerlos.
+            //
+            // La separación se mide contra donde estaban DE VERDAD los
+            // renglones en el PDF (visualTextExtent), no contra la caja del
+            // elemento `text` (que ocupa toda la zona libre de la celda, más
+            // ancha/alta que el texto): aplicarLayoutGroups() mide el texto
+            // por su renglón real más ancho y su bloque real de renglones, así
+            // que un gap contra la caja dejaba el texto pegado al ícono
+            // (ej. maxi: 0.13cm en vez de los 0.3cm reales).
             if ($iconBox && !empty($textsByCell[$idx])) {
                 $layoutGroups[] = self::buildIconTextLayoutGroup(
                     $cellElements[1], // [background, icon, ...]
-                    end($cellElements), // el texto siempre se agrega último arriba
+                    self::visualTextExtent(end($cellElements), $textsByCell[$idx], $pageHeightPt, $fontAscentRatio), // el texto siempre se agrega último arriba
                     $cellElements[0]['id']
                 );
             }
@@ -323,6 +352,66 @@ class PdfDesignImportService
     }
 
     /**
+     * Caja (cm, origen arriba-izquierda) que ocupaban DE VERDAD los renglones
+     * de un texto en el PDF de origen, con el mismo `id` del elemento — para
+     * medir la separación real ícono↔texto (ver import()).
+     *  - Izquierda: el inicio del renglón más ancho (los renglones van
+     *    centrados, así que el más ancho es el que arranca más a la izquierda).
+     *  - Arriba: dompdf ubica la primera línea base a `alto de renglón ×
+     *    ascent/(ascent−descent)` del borde superior del bloque (medido contra
+     *    el render del diseño nuevo: 0.806 con Oswald = 1193/1482), y el alto
+     *    de renglón es `font_size × line_height` — mismo modelo que usa
+     *    aplicarLayoutGroups() para ubicar el texto, así que el gap sale exacto.
+     *  - Derecha: no hay ancho de glifos en el PDF; se usa el borde derecho de
+     *    la caja del elemento (solo afecta al caso raro texto-a-la-izquierda).
+     */
+    private static function visualTextExtent(array $textEl, array $lines, float $pageHeightPt, float $fontAscentRatio): array
+    {
+        $lines = array_values(array_filter($lines, fn($l) => trim($l['text']) !== ''));
+        if (empty($lines)) {
+            return $textEl;
+        }
+        $fontSizePt = (float) ($lines[0]['fontSizePt'] ?? 12.0);
+        $lineBoxPt = $fontSizePt * (float) ($textEl['line_height'] ?? 1.15);
+        $firstBaselinePt = max(array_column($lines, 'y'));
+        $topPt = $firstBaselinePt + $lineBoxPt * $fontAscentRatio; // coordenadas PDF (Y hacia arriba)
+        $leftPt = min(array_column($lines, 'x'));
+        $rightCm = $textEl['x_cm'] + $textEl['width_cm'];
+        $leftCm = $leftPt / self::PT_PER_CM;
+
+        return [
+            'id' => $textEl['id'],
+            'x_cm' => $leftCm,
+            'y_cm' => ($pageHeightPt - $topPt) / self::PT_PER_CM,
+            'width_cm' => max(0.1, $rightCm - $leftCm),
+            'height_cm' => count($lines) * $lineBoxPt / self::PT_PER_CM,
+        ];
+    }
+
+    /**
+     * ascent/(ascent−descent) de la fuente de texto del PDF (FontDescriptor
+     * /Ascent y /Descent) — dónde cae la línea base dentro de cada renglón
+     * (ver visualTextExtent). Si hay varias fuentes embebidas distintas no se
+     * puede saber cuál es la de cada texto: se usa la de Oswald (la de casi
+     * todas las vistas legacy).
+     */
+    private static function extractFontAscentRatio(string $raw): float
+    {
+        $default = 1193 / (1193 + 289); // Oswald
+        if (!preg_match_all('/\/Ascent\s+(-?[\d.]+)\s*\/Descent\s+(-?[\d.]+)/', $raw, $m, PREG_SET_ORDER)) {
+            return $default;
+        }
+        $pairs = array_unique(array_map(fn($x) => $x[1] . '|' . $x[2], $m));
+        if (count($pairs) !== 1) {
+            return $default;
+        }
+        $ascent = (float) $m[0][1];
+        $descent = (float) $m[0][2];
+        $span = $ascent - $descent;
+        return $span > 0 && $ascent > 0 ? $ascent / $span : $default;
+    }
+
+    /**
      * Agrupa las celdas detectadas en "grillas" (mismo ancho/alto y mismas
      * piezas — fondo/ícono/texto en el mismo orden) y arma el `PdfGrid` que
      * entiende el editor del front (ver "Generar grilla" en
@@ -465,15 +554,17 @@ class PdfDesignImportService
         $rects = [];
         $images = [];
         $texts = [];
+        $svgFrames = [];
         foreach ($primitives as $p) {
             match ($p['type']) {
                 'rect' => $rects[] = $p,
                 'image' => $images[] = $p,
                 'text' => $texts[] = $p,
+                'svgframe' => $svgFrames[] = $p,
                 default => null,
             };
         }
-        return [$rects, $images, $texts];
+        return [$rects, $images, $texts, $svgFrames];
     }
 
     /**
