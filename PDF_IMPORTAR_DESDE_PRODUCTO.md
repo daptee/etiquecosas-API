@@ -35,6 +35,16 @@ Errores (todos `422` salvo el último):
 - `"La variante elegida no tiene una temática asociada en este producto"` — se mandó `variantId` pero ninguna temática matchea su atributo.
 - `"No se pudo generar el PDF de muestra: ..."` (`500`) — la vista Blade de esa temática no existe o tiró un error al renderizar.
 
+### Texto de las etiquetas Super Mini
+
+El nombre de toda celda Super Mini importada sale siempre con esta configuración fija, sin importar lo que diga el CSS legacy de la temática:
+
+- Líneas: mín. 1, máx. 2, 16 caracteres por renglón.
+- Tamaño por longitud: hasta 20 car. → 12px; hasta 26 car. → 11px.
+- Interlineado por longitud: 1.2 hasta 16, 20 y 26 car.
+
+Está en `ProductPdfDesignController::SUPER_MINI_TEXT_CONFIG`.
+
 ---
 
 ## Regenerar un diseño ya importado
