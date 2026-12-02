@@ -16,6 +16,7 @@ class ProductPdfDesign extends Model
         'name',
         'data',
         'is_published',
+        'is_template',
         'status_id',
         'fill_mode',
         'accumulation_group_attribute',
@@ -30,6 +31,7 @@ class ProductPdfDesign extends Model
     protected $casts = [
         'data' => 'array',
         'is_published' => 'boolean',
+        'is_template' => 'boolean',
         'accumulation_cols' => 'integer',
         'accumulation_rows' => 'integer',
         'accumulation_gap_cm' => 'float',

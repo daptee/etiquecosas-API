@@ -258,6 +258,17 @@ class PdfDesignSanitizer
             // esta etiqueta/elemento (ver PDF_VARIANTES_ETIQUETA_PROPAGACION.md).
             // Al guardar la variante, el back busca estas referencias y
             // reescribe los diseños — acá solo se whitelistea la forma del dato.
+            // Referencia al elemento de la plantilla (label_shapes... no, de
+            // otro product_pdf_design marcado `is_template`) que armó este
+            // elemento al vincular una página (ver PDF_PLANTILLAS_DISENO_BACK.md).
+            // Al guardar la plantilla, TemplatePagePropagator busca estas
+            // referencias para reescribir la página vinculada.
+            if (isset($el['template_element_id']) && is_scalar($el['template_element_id'])) {
+                $el['template_element_id'] = strip_tags((string) $el['template_element_id']);
+            } elseif (array_key_exists('template_element_id', $el)) {
+                unset($el['template_element_id']);
+            }
+
             if (array_key_exists('label_variant_ref', $el)) {
                 $ref = is_array($el['label_variant_ref']) ? self::sanitizeLabelVariantRef($el['label_variant_ref']) : null;
                 if ($ref === null) {
@@ -437,6 +448,39 @@ class PdfDesignSanitizer
     }
 
     /**
+     * data.pages[].template_ref (ver PDF_PLANTILLAS_DISENO_BACK.md): a qué
+     * página de qué diseño-plantilla sigue esta página. `removed_element_ids`
+     * son ids DENTRO de la plantilla que el admin sacó a propósito de esta
+     * página puntual — TemplatePagePropagator no los vuelve a agregar. null =
+     * sin vínculo (el front lo manda así al desvincular la página a mano).
+     */
+    public static function sanitizeTemplateRef($ref): ?array
+    {
+        if (!is_array($ref)) {
+            return null;
+        }
+
+        $designId = is_numeric($ref['design_id'] ?? null) ? (int) $ref['design_id'] : null;
+        $pageId = isset($ref['page_id']) && is_scalar($ref['page_id']) ? strip_tags((string) $ref['page_id']) : null;
+        if (!$designId || !$pageId) {
+            return null;
+        }
+
+        $removedElementIds = is_array($ref['removed_element_ids'] ?? null)
+            ? array_values(array_filter(array_map(
+                fn($id) => is_scalar($id) ? strip_tags((string) $id) : null,
+                $ref['removed_element_ids']
+            )))
+            : [];
+
+        return [
+            'design_id' => $designId,
+            'page_id' => $pageId,
+            'removed_element_ids' => $removedElementIds,
+        ];
+    }
+
+    /**
      * Sanea data.pages[].sheet: color y ruta de imagen de fondo de la hoja.
      * La ruta de la imagen nunca se acepta como URL/HTML libre — tiene que
      * venir del endpoint de subida (POST .../background-image), así que acá
@@ -506,6 +550,13 @@ class PdfDesignSanitizer
             // instancia de la etiqueta para poder reemplazarla al propagar.
             if (array_key_exists('label_variant_instance_id', $group)) {
                 $clean['label_variant_instance_id'] = $cleanId($group['label_variant_instance_id']);
+            }
+            // Relación que vino de una página de plantilla (ver
+            // PDF_PLANTILLAS_DISENO_BACK.md): id de la relación DENTRO de la
+            // plantilla, para que TemplatePagePropagator la vuelva a armar en
+            // cada propagación.
+            if (array_key_exists('template_group_id', $group)) {
+                $clean['template_group_id'] = $cleanId($group['template_group_id']);
             }
 
             if (array_key_exists('links', $group) && $group['links'] !== null) {
