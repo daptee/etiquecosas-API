@@ -608,6 +608,10 @@ class ProductPdfDesignController extends Controller
 
                 $this->applyInlineLengthFontSizeRules($page, $viewPaths[$idx] ?? null);
 
+                // Último: pisa lo que hayan dejado las reglas leídas del CSS
+                // legacy con la configuración fija pedida para Super Mini.
+                $this->applySuperMiniFixedTextRules($page);
+
                 if ($esSoloNombre) {
                     $this->applyStarsDecoration($page, $tematicaCoincidente);
                 }
@@ -2386,6 +2390,95 @@ class ProductPdfDesignController extends Controller
                         $page['elements'][$index]['max_lines'] = $formatNameParams['max_lines'];
                         $page['elements'][$index]['max_chars_per_line'] = $formatNameParams['max_chars_per_line'];
                     }
+                }
+            }
+        }
+    }
+
+    /**
+     * Configuración de texto FIJA para el nombre de toda celda "Super Mini"
+     * importada (pedido explícito, igual para todas las temáticas): 1 a 2
+     * renglones de hasta 16 caracteres; 12px hasta 20 caracteres y 11px hasta
+     * 26; interlineado 1.2 en todos los tramos (unidad del diseño nuevo, ya
+     * independiente de la fuente). Corre DESPUÉS de applyLegacyTextSizeRules()
+     * / applyInlineLengthFontSizeRules() para que lo leído del CSS legacy no
+     * la pise. Las celdas se reconocen por el `label_shape_id` "Super Mini"
+     * que ya puso applySuperMiniLabelShape() en el fondo de la grilla.
+     */
+    private const SUPER_MINI_TEXT_CONFIG = [
+        'min_lines' => 1,
+        'max_lines' => 2,
+        'max_chars_per_line' => 16,
+        'font_size_rules' => [
+            ['max_chars' => 20, 'font_size_px' => 12],
+            ['max_chars' => 26, 'font_size_px' => 11],
+        ],
+        'line_height_rules' => [
+            ['max_chars' => 16, 'line_height' => 1.2],
+            ['max_chars' => 20, 'line_height' => 1.2],
+            ['max_chars' => 26, 'line_height' => 1.2],
+        ],
+    ];
+
+    private function applySuperMiniFixedTextRules(array &$page): void
+    {
+        if (empty($page['grids'])) {
+            return;
+        }
+        $superMiniShape = $this->resolveSuperMiniLabelShape();
+        if (!$superMiniShape) {
+            return;
+        }
+
+        $indexById = [];
+        foreach ($page['elements'] as $index => $el) {
+            $indexById[$el['id']] = $index;
+        }
+
+        $cfg = self::SUPER_MINI_TEXT_CONFIG;
+        foreach ($page['grids'] as $grid) {
+            $cellIdLists = [$grid['template']];
+            foreach ($grid['members'] as $member) {
+                $cellIdLists[] = array_column(array_filter($member), 'id');
+            }
+
+            $isSuperMini = false;
+            foreach ($grid['template'] as $id) {
+                $index = $indexById[$id] ?? null;
+                if ($index !== null
+                    && ($page['elements'][$index]['type'] ?? null) === 'background'
+                    && (int) ($page['elements'][$index]['label_shape_id'] ?? 0) === (int) $superMiniShape->id) {
+                    $isSuperMini = true;
+                    break;
+                }
+            }
+            if (!$isSuperMini) {
+                continue;
+            }
+
+            foreach ($cellIdLists as $ids) {
+                foreach ($ids as $id) {
+                    $index = $indexById[$id] ?? null;
+                    if ($index === null) {
+                        continue;
+                    }
+                    $el = &$page['elements'][$index];
+                    $isName = ($el['type'] ?? null) === 'text'
+                        && in_array($el['content'] ?? null, [self::SAMPLE_NOMBRE_APELLIDO, self::SAMPLE_NOMBRE_SOLO], true);
+                    if ($isName) {
+                        $el['min_lines'] = $cfg['min_lines'];
+                        $el['max_lines'] = $cfg['max_lines'];
+                        $el['max_chars_per_line'] = $cfg['max_chars_per_line'];
+                        $el['font_size_rules'] = $cfg['font_size_rules'];
+                        $el['length_rules'] = $cfg['font_size_rules'];
+                        $el['length_rules_enabled'] = true;
+                        $el['font_size_px'] = end($cfg['font_size_rules'])['font_size_px'];
+                        $el['line_height_rules'] = $cfg['line_height_rules'];
+                        $el['line_height_tiers'] = $cfg['line_height_rules'];
+                        $el['line_height_rules_enabled'] = true;
+                        $el['line_height'] = end($cfg['line_height_rules'])['line_height'];
+                    }
+                    unset($el);
                 }
             }
         }
