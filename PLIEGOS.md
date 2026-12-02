@@ -185,7 +185,7 @@ Por defecto vienen **todas** las ventas, de todos los usuarios, incluso para un 
   "rows": 2,
   "marginMm": 0,
   "gapMm": 0,
-  "cutLines": { "enabled": true, "width_cm": 0.03, "color": { "mode": "hex", "value": "#FF00FF" }, "labels": true, "slots": false },
+  "cutLines": { "enabled": true, "color": { "mode": "hex", "value": "#FF00FF" }, "labels": true, "slots": false },
   "slots": [
     { "position": 0, "folder": "01-12-2025", "file": "95254-2232-Combo PRIMARIA-PERSONALIZABLE-1.pdf", "page": 1 }
   ]
@@ -286,7 +286,6 @@ Se pueden combinar todas las fuentes en el mismo pliego:
 ```json
 "cutLines": {
   "enabled": true,
-  "width_cm": 0.03,
   "color": { "mode": "hex", "value": "#FF00FF" },
   "labels": true,
   "slots": false,
@@ -308,7 +307,7 @@ Se pueden combinar todas las fuentes en el mismo pliego:
 | Campo | Default | Descripción |
 |---|---|---|
 | `enabled` | `false` | Si el pliego tiene líneas de corte. Sin esto, `mode=cut` y `mode=both` dan 422. |
-| `width_cm` | `0.03` | Grosor del trazo. |
+| `width_cm` | fijo `0.02` | **Ya no se configura:** el grosor es fijo de 0.2 mm, igual que en el editor de PDFs. Si se manda, se ignora. Quitar el campo del front. |
 | `color` | `{ "mode": "hex", "value": "#FF00FF" }` | O `{ "mode": "cmyk", "value": "0,1,0,0" }` (C, M, Y, K de 0 a 1, igual que en el editor). |
 | `labels` | `true` | Líneas del diseño de la venta de cada hoja. |
 | `slots` | `false` | Contorno de cada lugar. |
