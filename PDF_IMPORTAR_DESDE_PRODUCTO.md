@@ -37,6 +37,20 @@ Errores (todos `422` salvo el último):
 
 ---
 
+## Regenerar un diseño ya importado
+
+```
+POST /product-pdf-designs/{id}/reimport-from-product
+{ "productId": 929, "variantId": null }
+```
+
+Mismo proceso que `import-from-product` (mismo código, `buildImportedDesignFromProduct()`), pero en vez de crear un diseño nuevo **reemplaza el `data` del diseño `{id}`**. Conserva id, nombre, vínculos y estado de publicación; si no estaba vinculado a ese producto/variante, lo vincula. Sirve para corregir diseños importados con una versión vieja del importador.
+
+- Se pierde cualquier edición manual que se haya hecho en el editor sobre ese diseño.
+- Si el diseño está **publicado**, el cambio impacta en las ventas reales en el momento.
+
+---
+
 ## Qué hace
 
 1. Busca `product_pdf` por `productId` y lee `data.tematicas[]` (cada una trae `name`, `pdf-url` — la(s) vista(s) Blade a usar — y opcionalmente `color-range`/`images`/etc., exactamente lo que ya usa `EtiquetaService::generarEtiquetas()` para una venta real).

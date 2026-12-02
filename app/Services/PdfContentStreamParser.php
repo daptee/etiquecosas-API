@@ -87,6 +87,34 @@ class PdfContentStreamParser
                 case 'cm':
                     if (count($operands) >= 6) {
                         $m = array_map('floatval', array_slice($operands, -6));
+                        // dompdf dibuja cada <img src="*.svg"> como trazos
+                        // sueltos precedidos SIEMPRE por el mismo par de
+                        // `cm`: una escala uniforme (a 0 0 a tx ty) y el giro
+                        // vertical del viewBox (1 0 0 -1 0 H, con H = alto del
+                        // viewBox). Con ese segundo `cm` se conoce la caja REAL
+                        // del <img> (no solo el contorno del dibujo, que en
+                        // casi todos los SVG de temáticas deja aire adentro
+                        // del viewBox y varía ícono por ícono): borde
+                        // izquierdo y alto exactos. El ancho no está en el
+                        // stream (depende del viewBox del archivo) — se asume
+                        // cuadrado (136 de ~165 íconos de temáticas son
+                        // 100×100) y quien conozca el archivo real lo ajusta
+                        // (ver ProductPdfDesignController::importFromProduct).
+                        if (abs($m[0] - 1) < 1e-6 && abs($m[1]) < 1e-6 && abs($m[2]) < 1e-6
+                            && abs($m[3] + 1) < 1e-6 && abs($m[4]) < 1e-6 && $m[5] > 0) {
+                            $bottom = self::applyMatrix($ctm, 0, 0);
+                            $top = self::applyMatrix($ctm, 0, $m[5]);
+                            $h = abs($top[1] - $bottom[1]);
+                            if ($h > 0.5) {
+                                $primitives[] = [
+                                    'type' => 'svgframe',
+                                    'x' => $bottom[0],
+                                    'y' => min($bottom[1], $top[1]),
+                                    'w' => $h,
+                                    'h' => $h,
+                                ];
+                            }
+                        }
                         $ctm = self::multiply($m, $ctm);
                     }
                     break;

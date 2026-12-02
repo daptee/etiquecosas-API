@@ -1952,7 +1952,7 @@ class EtiquetaService
         }
     }
 
-    private static function obtenerRatioMetricasFuente(?string $fontFilePath): float
+    public static function obtenerRatioMetricasFuente(?string $fontFilePath): float
     {
         if (!$fontFilePath || !file_exists($fontFilePath)) {
             return 1.0;

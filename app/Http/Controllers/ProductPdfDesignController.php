@@ -263,6 +263,119 @@ class ProductPdfDesignController extends Controller
         $productId = $request->productId;
         $variantId = $request->variantId;
 
+        $built = $this->buildImportedDesignFromProduct((int) $productId, $variantId);
+        if (!is_array($built)) {
+            return $built;
+        }
+        ['data' => $data, 'viewPaths' => $viewPaths, 'product' => $product, 'variantAttributeValueName' => $variantAttributeValueName] = $built;
+
+        $design = ProductPdfDesign::create([
+            'label_shape_id' => $request->labelShapeId
+                ?: $this->detectLabelShapeIdFromViewPath($viewPaths[0] ?? null)
+                ?: $this->detectUniformLabelShapeId($data['pages']),
+            'user_id' => Auth::id(),
+            'name' => ($request->name ?: $product->name)
+                . ($variantAttributeValueName ? ' - ' . $variantAttributeValueName : '')
+                . ' (importado)',
+            'data' => $data,
+            'is_published' => false,
+            'status_id' => 1,
+        ]);
+
+        try {
+            ProductPdfDesignProduct::create([
+                'product_pdf_design_id' => $design->id,
+                'product_id' => $productId,
+                'theme_key' => $variantId,
+                'page_id' => null,
+                'sort_order' => 0,
+            ]);
+        } catch (QueryException $e) {
+            // Ya había un vínculo idéntico (mismo producto+variante+diseño) — el diseño ya quedó creado igual.
+        }
+
+        $elementCount = $built['elementCount'];
+        $pageCount = $built['pageCount'];
+        $design->load(['products:id,name,sku', 'labelShape', 'generalStatus', 'user:id,name,lastName']);
+        $this->logAudit(Auth::user(), 'Import Pdf Design From Product', $request->all(), ['designId' => $design->id, 'elementCount' => $elementCount, 'pages' => $pageCount]);
+        return $this->success($design, "Diseño importado del PDF legacy ({$elementCount} elementos en {$pageCount} página(s))");
+    }
+
+    /**
+     * Regenera un diseño YA importado (ej. con una versión vieja del
+     * importador) desde el PDF legacy de su producto/variante, sin crear uno
+     * nuevo: mismo resultado que import-from-product, pero reemplazando el
+     * `data` del diseño `$id`. Se conservan id, nombre, vínculos a productos
+     * y estado de publicación — OJO: si el diseño está publicado, el cambio
+     * impacta en las ventas reales en el momento. Cualquier edición manual
+     * hecha en el editor sobre ese diseño se pierde (se reemplaza todo el
+     * `data`). Si el diseño no estaba vinculado a ese producto/variante, se
+     * vincula. Ver PDF_IMPORTAR_DESDE_PRODUCTO.md.
+     */
+    public function reimportFromProduct(Request $request, $id)
+    {
+        $validator = Validator::make($request->all(), [
+            'productId' => 'required|exists:products,id',
+            'variantId' => 'nullable|exists:product_variants,id',
+        ]);
+        if ($validator->fails()) {
+            $this->logAudit(Auth::user(), 'Reimport Pdf Design From Product', $request->all(), $validator->errors());
+            return $this->validationError($validator->errors());
+        }
+
+        $design = $this->findObject(ProductPdfDesign::class, $id);
+        $productId = (int) $request->productId;
+        $variantId = $request->variantId;
+
+        $built = $this->buildImportedDesignFromProduct($productId, $variantId);
+        if (!is_array($built)) {
+            return $built;
+        }
+
+        $design->update([
+            'data' => $built['data'],
+            'label_shape_id' => $design->label_shape_id
+                ?: $this->detectLabelShapeIdFromViewPath($built['viewPaths'][0] ?? null)
+                ?: $this->detectUniformLabelShapeId($built['data']['pages']),
+        ]);
+
+        $linkExists = ProductPdfDesignProduct::where('product_pdf_design_id', $design->id)
+            ->where('product_id', $productId)
+            ->when($variantId, fn($q) => $q->where('theme_key', $variantId))
+            ->when(!$variantId, fn($q) => $q->whereNull('theme_key'))
+            ->exists();
+        if (!$linkExists) {
+            try {
+                ProductPdfDesignProduct::create([
+                    'product_pdf_design_id' => $design->id,
+                    'product_id' => $productId,
+                    'theme_key' => $variantId,
+                    'page_id' => null,
+                    'sort_order' => 0,
+                ]);
+            } catch (QueryException $e) {
+                // Carrera con otro vínculo idéntico — el diseño ya quedó regenerado igual.
+            }
+        }
+
+        $design->load(['products:id,name,sku', 'labelShape', 'generalStatus', 'user:id,name,lastName']);
+        $this->logAudit(Auth::user(), 'Reimport Pdf Design From Product', $request->all() + ['designId' => $design->id], ['elementCount' => $built['elementCount'], 'pages' => $built['pageCount']]);
+        return $this->success($design, "Diseño regenerado desde el PDF legacy ({$built['elementCount']} elementos en {$built['pageCount']} página(s))");
+    }
+
+
+    /**
+     * Arma el `data` (pages[]) de un diseño a partir del PDF legacy de un
+     * producto/variante — todo lo que hace import-from-product salvo
+     * guardar. Lo comparten importFromProduct() (crea un diseño nuevo) y
+     * reimportFromProduct() (reemplaza el `data` de uno existente), así un
+     * re-import sale idéntico a un import nuevo.
+     *
+     * Devuelve un JsonResponse de error, o ['data', 'viewPaths', 'product',
+     * 'variantAttributeValueName', 'elementCount', 'pageCount'].
+     */
+    private function buildImportedDesignFromProduct(int $productId, $variantId)
+    {
         $resolved = $this->resolveTematicaForProduct($productId, $variantId);
         if (isset($resolved['error'])) {
             return $this->error($resolved['error'], 422);
@@ -411,7 +524,7 @@ class ProductPdfDesignController extends Controller
                 @unlink($path);
             }
 
-            $iconSequence = isset($viewPaths[$idx]) ? $this->extractIconFileSequence($viewPaths[$idx]) : [];
+            $iconSequence = isset($viewPaths[$idx]) ? $this->extractIconFileSequence($viewPaths[$idx], $imagenes) : [];
 
             // La tipografía, a diferencia del ícono, no varía celda por celda
             // dentro de una misma vista — está fija en el .blade.php (ver
@@ -451,11 +564,17 @@ class ProductPdfDesignController extends Controller
             foreach ($imported['pages'] ?? [] as $page) {
                 $page['name'] = 'Página ' . (count($pages) + 1);
                 $iconFileIdxByElementId = $this->mapIconElementsToSequenceIndexes($page['elements'], $iconSequence);
+                $iconWidthDeltaById = [];
                 foreach ($page['elements'] as &$el) {
                     if (($el['type'] ?? null) === 'icon') {
                         $fileIdx = $iconFileIdxByElementId[$el['id']] ?? null;
                         $file = $fileIdx !== null ? ($imagenes[$fileIdx] ?? null) : null;
                         if ($file && is_file($file)) {
+                            $widthBefore = (float) $el['width_cm'];
+                            $el = $this->fitIconBoxToSvgAspect($el, $file);
+                            if (abs($el['width_cm'] - $widthBefore) > 0.001) {
+                                $iconWidthDeltaById[$el['id']] = $el['width_cm'] - $widthBefore;
+                            }
                             $catalogPath = "icons/Tematicas/{$tematicaLimpia}/" . basename($file);
                             $catalogId = $catalogIconIdByPath[$catalogPath] ?? null;
                             if ($catalogId) {
@@ -469,6 +588,7 @@ class ProductPdfDesignController extends Controller
                     }
                 }
                 unset($el);
+                $this->compensateLayoutGapsForIconWidth($page, $iconWidthDeltaById);
 
                 if ($spotShape && $spotCellCount) {
                     $this->applySpotLabelShape($page, $spotCellCount, $spotShape, $viewPaths[$idx] ?? null);
@@ -482,7 +602,7 @@ class ProductPdfDesignController extends Controller
 
                 $this->applyViniloLabelShape($page, $viewPaths[$idx] ?? null);
 
-                $this->applyViniloTextSizeRules($page);
+                $this->applyViniloTextSizeRules($page, $this->legacyLineHeightRatio($viewPaths[$idx] ?? null));
 
                 $this->applyLegacyTextSizeRules($page, $viewPaths[$idx] ?? null);
 
@@ -630,8 +750,6 @@ class ProductPdfDesignController extends Controller
             // venta de muestra tal cual, sin nada reconocible), y recién
             // ahí su geometría es la DEFINITIVA (post resizeTextElementForContent).
             $this->applyViniloOrderNumberClearance($page);
-
-            $this->bumpLowLineHeight($page);
         }
         unset($page);
 
@@ -655,35 +773,16 @@ class ProductPdfDesignController extends Controller
         }
         unset($page);
 
-        $design = ProductPdfDesign::create([
-            'label_shape_id' => $request->labelShapeId
-                ?: $this->detectLabelShapeIdFromViewPath($viewPaths[0] ?? null)
-                ?: $this->detectUniformLabelShapeId($data['pages']),
-            'user_id' => Auth::id(),
-            'name' => ($request->name ?: $product->name)
-                . ($variantAttributeValueName ? ' - ' . $variantAttributeValueName : '')
-                . ' (importado)',
+        $elementCount = array_sum(array_map(fn($p) => count($p['elements'] ?? []), $data['pages']));
+
+        return [
             'data' => $data,
-            'is_published' => false,
-            'status_id' => 1,
-        ]);
-
-        try {
-            ProductPdfDesignProduct::create([
-                'product_pdf_design_id' => $design->id,
-                'product_id' => $productId,
-                'theme_key' => $variantId,
-                'page_id' => null,
-                'sort_order' => 0,
-            ]);
-        } catch (QueryException $e) {
-            // Ya había un vínculo idéntico (mismo producto+variante+diseño) — el diseño ya quedó creado igual.
-        }
-
-        $elementCount = array_sum(array_map(fn($p) => count($p['elements'] ?? []), $pages));
-        $design->load(['products:id,name,sku', 'labelShape', 'generalStatus', 'user:id,name,lastName']);
-        $this->logAudit(Auth::user(), 'Import Pdf Design From Product', $request->all(), ['designId' => $design->id, 'elementCount' => $elementCount, 'pages' => count($pages)]);
-        return $this->success($design, "Diseño importado del PDF legacy ({$elementCount} elementos en " . count($pages) . " página(s))");
+            'viewPaths' => $viewPaths,
+            'product' => $product,
+            'variantAttributeValueName' => $variantAttributeValueName,
+            'elementCount' => $elementCount,
+            'pageCount' => count($data['pages']),
+        ];
     }
 
     /**
@@ -815,7 +914,7 @@ class ProductPdfDesignController extends Controller
         // más abajo guardaría los íconos sin corregir). Por eso arriba se
         // valida que "pages" exista ANTES del loop, en vez de usar "??" acá.
         foreach ($data['pages'] as $idx => &$page) {
-            $iconSequence = isset($viewPaths[$idx]) ? $this->extractIconFileSequence($viewPaths[$idx]) : [];
+            $iconSequence = isset($viewPaths[$idx]) ? $this->extractIconFileSequence($viewPaths[$idx], $imagenes) : [];
             if (empty($iconSequence)) {
                 continue;
             }
@@ -1736,7 +1835,7 @@ class ProductPdfDesignController extends Controller
             // Clave entera (x_cm * 10, redondeado) en vez de un float con 1
             // decimal: un array key float se trunca silenciosamente a int en
             // PHP, así que 2.5 y 2.9 terminarían pisándose en la misma
-            // clave `2` (mismo footgun ya resuelto en bumpLowLineHeight()).
+            // clave `2` (footgun de PHP con claves float).
             $columns[(int) round((float) $anchor['x_cm'] * 10)][] = ['icon' => $el, 'y_cm' => (float) $anchor['y_cm']];
         }
         ksort($columns);
@@ -1752,7 +1851,76 @@ class ProductPdfDesignController extends Controller
         return $map;
     }
 
-    private function extractIconFileSequence(string $viewPath): array
+    /**
+     * PdfDesignImportService arma la caja de un ícono SVG a partir del <img>
+     * real que dibujó dompdf (borde izquierdo y alto exactos), pero asume
+     * que es cuadrado: el ancho depende del viewBox del archivo y no está en
+     * el PDF. Ya sabiendo el archivo exacto de la celda, se corrige el ancho
+     * con su proporción real (alto × W/H del viewBox), dejando fijo el borde
+     * izquierdo — igual que `height: Xcm; width: auto` en el CSS legacy.
+     * Solo toca cajas cuadradas (las que salen de esa suposición); una caja
+     * de una imagen `Do` ya trae su proporción real.
+     */
+    /**
+     * El gap horizontal de cada "Relación" ícono→texto (layout_groups) se
+     * midió en PdfDesignImportService con la caja del ícono todavía
+     * cuadrada; si fitIconBoxToSvgAspect() la ensanchó (o angostó), el borde
+     * derecho del ícono se movió y el gap hay que corregirlo en la misma
+     * medida — si no, el texto queda corrido (y, al recentrar el bloque, el
+     * ícono también). Solo aplica cuando el ícono va antes que el texto en X
+     * (es el borde derecho el que se mueve; el izquierdo queda fijo).
+     */
+    private function compensateLayoutGapsForIconWidth(array &$page, array $deltaById): void
+    {
+        if (empty($deltaById) || empty($page['layout_groups'])) {
+            return;
+        }
+        foreach ($page['layout_groups'] as &$group) {
+            $first = $group['members'][0] ?? null;
+            if ($first === null || !isset($deltaById[$first])) {
+                continue;
+            }
+            $link = &$group['links'][0]['x'];
+            if (($link['mode'] ?? null) === 'gap' && ($link['side'] ?? null) === 'after') {
+                $link['cm'] = round(max(0, $link['cm'] - $deltaById[$first]), 2);
+            }
+            unset($link);
+        }
+        unset($group);
+    }
+
+    private function fitIconBoxToSvgAspect(array $el, string $file): array
+    {
+        $w = (float) ($el['width_cm'] ?? 0);
+        $h = (float) ($el['height_cm'] ?? 0);
+        if ($h <= 0 || abs($w - $h) > 0.011 || !str_ends_with(strtolower($file), '.svg')) {
+            return $el;
+        }
+        $head = (string) @file_get_contents($file, false, null, 0, 4096);
+        if (!preg_match('/viewBox\s*=\s*["\']\s*[-\d.]+[\s,]+[-\d.]+[\s,]+([\d.]+)[\s,]+([\d.]+)/i', $head, $m)) {
+            return $el;
+        }
+        $vbW = (float) $m[1];
+        $vbH = (float) $m[2];
+        if ($vbW <= 0 || $vbH <= 0) {
+            return $el;
+        }
+        $el['width_cm'] = round($h * $vbW / $vbH, 2);
+        return $el;
+    }
+
+    /**
+     * Índices `$plantilla['imagen'][N]` de la vista, en orden de aparición.
+     * Si se pasan `$imagenes` (los archivos reales de la carpeta de íconos,
+     * ver buildTematicaImagenes()), se descartan los N fuera de esa carpeta:
+     * un índice inexistente se dibuja como un <img> vacío (la celda sale SIN
+     * ícono en el PDF), y si quedara en la secuencia la cantidad dejaría de
+     * coincidir 1 a 1 con los íconos detectados — mapIconElementsToSequenceIndexes()
+     * caería al mapeo por columna (pensado para vinilo) y asignaría el ícono
+     * equivocado a TODAS las celdas de la página (ej. Dinosaurios: la vista
+     * pide [17] tres veces y la carpeta puede tener solo 17 archivos).
+     */
+    private function extractIconFileSequence(string $viewPath, array $imagenes = []): array
     {
         $viewPath = str_starts_with($viewPath, 'tematica/') ? $viewPath : "tematica/{$viewPath}";
         $bladePath = resource_path('views/' . $viewPath . '.blade.php');
@@ -1760,7 +1928,11 @@ class ProductPdfDesignController extends Controller
             return [];
         }
         preg_match_all("/\\\$plantilla\[['\"]imagen['\"]\]\[(\d+)\]/", file_get_contents($bladePath), $m);
-        return array_map('intval', $m[1] ?? []);
+        $sequence = array_map('intval', $m[1] ?? []);
+        if (!empty($imagenes)) {
+            $sequence = array_values(array_filter($sequence, fn($n) => isset($imagenes[$n])));
+        }
+        return $sequence;
     }
 
     /**
@@ -2574,7 +2746,7 @@ class ProductPdfDesignController extends Controller
      * (al ser relativo al propio font-size, equivale a un multiplicador
      * unitless de 0.9 sin importar el tamaño real en px).
      */
-    private function applyViniloTextSizeRules(array &$page): void
+    private function applyViniloTextSizeRules(array &$page, float $lineHeightRatio = 1.0): void
     {
         $viniloShape = $this->resolveViniloLabelShape();
         if (!$viniloShape) {
@@ -2620,7 +2792,9 @@ class ProductPdfDesignController extends Controller
 
             $el['line_height_rules'] = [
                 ['max_chars' => 16, 'line_height' => $el['line_height'] ?? 1.15],
-                ['max_chars' => 26, 'line_height' => 0.9],
+                // `line-height: 0.9em` de `.textoAplanado`: unidad CSS de
+                // dompdf, se pasa a la del diseño (ver legacyLineHeightRatio()).
+                ['max_chars' => 26, 'line_height' => round(0.9 * $lineHeightRatio, 2)],
             ];
             $el['line_height_rules_enabled'] = true;
             // `line_height_tiers` es el campo EDITABLE que muestra el panel
@@ -2700,70 +2874,52 @@ class ProductPdfDesignController extends Controller
     }
 
     /**
-     * Varios contenedores legacy (`.etiqueta-vertical-content-container p`,
-     * `.etiqueta-super-mini-content-container p.normal/extra-small-text-size`,
-     * etc. — ver `public/css/etiquetas.css`) declaran un interlineado
-     * reconocido como demasiado apretado para el editor: a pedido, cualquier
-     * interlineado que el import deje en alguno de estos valores (tal cual
-     * venía midiendo del CSS/PDF de muestra) se sube al reemplazo indicado:
+     * Factor para pasar un `line-height` sin unidad del CSS legacy (ej.
+     * `.etiqueta-maxi-content-container p { line-height: 0.75 }`) al
+     * `line_height` del diseño nuevo. No son la misma unidad: dompdf
+     * multiplica cualquier line-height sin unidad por las métricas
+     * verticales de la fuente (hhea, ver
+     * EtiquetaService::obtenerRatioMetricasFuente — ~1.63 para Oswald), y el
+     * `line_height` del diseño ya es independiente de la fuente (el render
+     * divide por ese mismo factor). Sin esta conversión un 0.75 del CSS
+     * (= 1.22× el tamaño de letra entre renglones en el PDF legacy, medido)
+     * se guardaba como 0.75 y salía con los renglones casi pegados.
      *
-     * | Mide | Se sube a |
-     * |---|---|
-     * | 0.7 | 0.90 |
-     * | 0.75 | 0.95 |
-     * | 0.8 | 1.2 |
-     * | 0.9 | 1.3 |
-     *
-     * Tanto el `line_height` base del elemento (el que mide directo del PDF
-     * renderizado, para contenedores como "vertical" que no tienen reglas
-     * por longitud) como cada nivel de `line_height_rules`/
-     * `line_height_tiers` que haya quedado en alguno de esos valores (ver
-     * `applyLegacyTextSizeRules()`/`applyViniloTextSizeRules()`). Corre
-     * DESPUÉS de esas dos, que son las que dejan `line_height`/
-     * `line_height_rules` en su valor final.
+     * La fuente es la que declara la vista para su texto
+     * (detectLegacyFontFamily) — su archivo se busca en el `@font-face` de la
+     * propia vista y, si no, por convención en public/fonts/{Familia}-Regular.ttf.
+     * 1.0 (sin conversión) si no se encuentra.
      */
-    private function bumpLowLineHeight(array &$page): void
+    private function legacyLineHeightRatio(?string $viewPath): float
     {
-        // Cada valor legacy "demasiado apretado" (tal cual venía midiendo del
-        // CSS/PDF de muestra) y a qué se sube, a pedido.
-        // Pares [valor-que-mide => reemplazo], NO un array asociativo: con
-        // 0.8/0.75/0.7/0.9 como índice, PHP trunca cada clave float a int
-        // (todas terminan siendo la misma clave 0, pisándose entre sí).
-        $replacements = [
-            [0.7, 0.90],
-            [0.75, 0.95],
-            [0.8, 1.2],
-            [0.9, 1.3],
-        ];
-        $resolve = function ($value) use ($replacements) {
-            foreach ($replacements as [$from, $to]) {
-                if (abs((float) $value - $from) < 0.001) {
-                    return $to;
-                }
-            }
-            return null;
-        };
+        if (!$viewPath) {
+            return 1.0;
+        }
+        $family = $this->detectLegacyFontFamily($viewPath);
+        $viewPath = str_starts_with($viewPath, 'tematica/') ? $viewPath : "tematica/{$viewPath}";
+        $bladePath = resource_path('views/' . $viewPath . '.blade.php');
+        $content = is_file($bladePath) ? file_get_contents($bladePath) : '';
 
-        foreach ($page['elements'] as &$el) {
-            if (($el['type'] ?? null) !== 'text') {
-                continue;
-            }
-            if (isset($el['line_height']) && ($replacement = $resolve($el['line_height'])) !== null) {
-                $el['line_height'] = $replacement;
-            }
-            foreach (['line_height_rules', 'line_height_tiers'] as $field) {
-                if (empty($el[$field]) || !is_array($el[$field])) {
+        $fontFile = null;
+        if (preg_match_all('/@font-face\s*\{([^}]*)\}/s', $content, $blocks)) {
+            foreach ($blocks[1] as $block) {
+                if (!preg_match("/font-family:\s*['\"]?" . preg_quote($family, '/') . "['\"]?\s*;/i", $block)) {
                     continue;
                 }
-                foreach ($el[$field] as &$rule) {
-                    if (isset($rule['line_height']) && ($replacement = $resolve($rule['line_height'])) !== null) {
-                        $rule['line_height'] = $replacement;
-                    }
+                if (preg_match('/font-weight:\s*(\d+)/', $block, $w) && (int) $w[1] !== 400) {
+                    continue;
                 }
-                unset($rule);
+                if (preg_match("/public_path\(\s*['\"]([^'\"]+)['\"]\s*\)/", $block, $f)) {
+                    $fontFile = public_path($f[1]);
+                    break;
+                }
             }
         }
-        unset($el);
+        if (!$fontFile || !is_file($fontFile)) {
+            $fontFile = public_path("fonts/{$family}-Regular.ttf");
+        }
+
+        return is_file($fontFile) ? EtiquetaService::obtenerRatioMetricasFuente($fontFile) : 1.0;
     }
 
     /**
@@ -3385,6 +3541,13 @@ class ProductPdfDesignController extends Controller
             return;
         }
 
+        // Los line-height leídos del CSS están en la unidad de dompdf, no en
+        // la del diseño (ver legacyLineHeightRatio()).
+        $lineHeightRatio = $this->legacyLineHeightRatio($viewPath);
+        $toDesignLineHeight = fn(float $cssLineHeight) => round($cssLineHeight * $lineHeightRatio, 2);
+        $lineHeightTiersByClass = array_map(fn($tiers) => array_map($toDesignLineHeight, $tiers), $lineHeightTiersByClass);
+        $baseLineHeightByClass = array_map($toDesignLineHeight, $baseLineHeightByClass);
+
         $elementsById = [];
         foreach ($page['elements'] as $index => $el) {
             $elementsById[$el['id']] = $index;
@@ -3860,6 +4023,10 @@ class ProductPdfDesignController extends Controller
     {
         $isPersonalizable = $viewPath && str_contains($viewPath, 'PERSONALIZABLE');
         $cssLineHeight = $viewPath ? $this->detectSpotLineHeight($viewPath) : null;
+        if ($cssLineHeight !== null) {
+            // Unidad CSS de dompdf -> unidad del diseño (ver legacyLineHeightRatio()).
+            $cssLineHeight = round($cssLineHeight * $this->legacyLineHeightRatio($viewPath), 2);
+        }
         $grids = $page['grids'] ?? [];
         $matchingGridIndex = null;
         foreach ($grids as $gridIndex => $grid) {
