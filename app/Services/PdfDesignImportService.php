@@ -781,6 +781,41 @@ class PdfDesignImportService
         // viéndose amontonado/pisado en el editor aunque el contenido ya
         // saliera bien.
         $lines = array_values(array_filter($lines, fn($l) => trim($l['text']) !== ''));
+        if (!$lines) {
+            // Grupo de renglones enteramente en blanco: dompdf a veces dibuja
+            // un trazo de texto vacío entre celdas (ver el llamador de "texto
+            // suelto" en import()) y, según cómo cachee las métricas de
+            // fuente, a veces ese trazo no deja ni un renglón con contenido
+            // real. Sin esto, min()/max() de más abajo explotan con un array
+            // vacío (ValueError) en vez de dejar que el llamador lo descarte
+            // por content vacío (texto suelto) o lo deje como una celda sin
+            // texto visible (celda real) — ninguno de los dos casos es texto
+            // de verdad, así que acá alcanza con devolver un elemento vacío.
+            return [
+                'id' => 'el-imported-' . uniqid(),
+                'type' => 'text',
+                'x_cm' => $containerRect ? round($containerRect['x'] / self::PT_PER_CM, 2) : 0.0,
+                'y_cm' => $containerRect ? round(($pageHeightPt - $containerRect['y'] - $containerRect['h']) / self::PT_PER_CM, 2) : 0.0,
+                'width_cm' => $containerRect ? round($containerRect['w'] / self::PT_PER_CM, 2) : 0.5,
+                'height_cm' => $containerRect ? round($containerRect['h'] / self::PT_PER_CM, 2) : 0.5,
+                'z_index' => 2,
+                'content' => '',
+                'value_mode' => 'fixed',
+                'font_id' => null,
+                'font_value_mode' => 'fixed',
+                'font_size_px' => 16,
+                'font_weight' => 400,
+                'color' => ['mode' => 'hex', 'value' => '#000000'],
+                'text_align' => 'center',
+                'vertical_align' => 'middle',
+                'vertical_offset_cm' => 0,
+                'line_height' => null,
+                'min_lines' => 1,
+                'max_lines' => 1,
+                'max_chars_per_line' => 6,
+                'editable_by_customer' => false,
+            ];
+        }
         $content = implode(' ', array_map(fn($l) => trim($l['text']), $lines));
         $fontSizePt = $lines[0]['fontSizePt'] ?? 12.0;
         $color = self::textColor($lines[0] ?? []);

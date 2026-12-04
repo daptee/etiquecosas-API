@@ -233,6 +233,28 @@ class LabelShapeVariantPropagator
             }
         }
 
+        // "Reemplazar" (ver PDF_VARIANTES_ETIQUETA_PROPAGACION.md) permite pisar una
+        // variante guardada con una etiqueta que nunca estuvo vinculada a ella — sus
+        // elementos tienen ids totalmente nuevos, no los de la variante vieja. Si esta
+        // instancia había importado solo ALGUNOS elementos (element_ids, all_elements
+        // false) y NINGUNO de esos ids sigue existiendo en el contenido nuevo, no hay
+        // forma de saber qué le corresponde a cuál: en vez de borrarlos sin reponer
+        // nada (porque el bloque de abajo solo agrega elementos nuevos cuando
+        // all_elements es true), se trae el contenido completo de la variante nueva,
+        // igual que si siempre hubiera sido "todos los elementos".
+        if (!$allElements && $elementIds) {
+            $anySurvives = false;
+            foreach ($elementIds as $id) {
+                if (isset($variantElementsById[(string) $id])) {
+                    $anySurvives = true;
+                    break;
+                }
+            }
+            if (!$anySurvives) {
+                $allElements = true;
+            }
+        }
+
         // 1. La etiqueta: solo se tocan las partes en label_parts.
         foreach ($labelParts as $part) {
             foreach (self::LABEL_PART_KEYS[$part] ?? [] as $key) {
@@ -307,6 +329,7 @@ class LabelShapeVariantPropagator
         foreach ($elements as $idx => $el) {
             if (is_array($el) && ($el['id'] ?? null) === $labelId) {
                 $label['label_variant_ref']['element_ids'] = $newElementIds;
+                $label['label_variant_ref']['all_elements'] = $allElements;
                 $elements[$idx] = $label;
                 break;
             }
