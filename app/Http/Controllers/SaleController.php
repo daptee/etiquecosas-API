@@ -431,8 +431,16 @@ class SaleController extends Controller
             return $this->validationError($variantErrors, 'Faltan variantes por seleccionar');
         }
 
-        // buscar si existe el cliente por email nada mas no creamos nada aun
-        $client = Client::firstWhere('email', $request->client_mail);
+        // buscar si existe el cliente por email nada mas no creamos nada aun.
+        // withTrashed: el índice único de email incluye a los clientes con
+        // soft delete, así que si el cliente fue borrado hay que reactivarlo
+        // en vez de intentar crearlo de nuevo (rompía con Duplicate entry).
+        $client = Client::withTrashed()->firstWhere('email', $request->client_mail);
+
+        if ($client && $client->trashed()) {
+            $client->restore();
+            $this->logAudit(null, 'Restore Deleted Client On Sale', $request->client_mail, $client);
+        }
 
         if (!$client) {
             // validamos que los datos necesarios para crear el cliente esten
