@@ -1725,10 +1725,33 @@ class EtiquetaService
                 if ($maxLines === 1) {
                     return [$firstNameTrim . '…'];
                 }
-                return [$firstNameTrim, $lastNamePart];
+
+                // Ver PDF_NOMBRE_APELLIDO_RESPETA_RENGLONES.md: el apellido
+                // arranca siempre en un renglón nuevo, pero no es intocable —
+                // se corta con la misma regla ("Modo B") que cualquier otro
+                // texto si no entra en un renglón, respetando max_chars_per_line
+                // y max_lines en vez de salirse del ancho del elemento. El
+                // nombre usa como mucho maxLines - 1 renglones para que
+                // siempre quede al menos uno para el apellido.
+                $renglonesNombre = self::cortarPorPalabras($firstNameTrim, $maxLines - 1, $maxCharsPerLine);
+                $renglonesApellido = self::cortarPorPalabras($lastNamePart, $maxLines - count($renglonesNombre), $maxCharsPerLine);
+                return array_merge($renglonesNombre, $renglonesApellido);
             }
         }
 
+        return self::cortarPorPalabras($texto, $maxLines, $maxCharsPerLine);
+    }
+
+    /**
+     * "Modo B": corta `$texto` palabra por palabra (nunca parte una palabra),
+     * agrupando particulas de apellidos compuestos, sin pasar de $maxLines
+     * renglones de hasta $maxCharsPerLine caracteres. En el último renglón
+     * permitido se siguen agregando palabras mientras entren; lo que no
+     * entra se descarta (no se muestra), en vez de amontonarse sin límite de
+     * ancho.
+     */
+    private static function cortarPorPalabras(string $texto, int $maxLines, int $maxCharsPerLine): array
+    {
         $words = explode(' ', $texto);
         $tokens = self::agruparParticulasApellido($words);
 
