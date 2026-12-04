@@ -16,6 +16,7 @@ use App\Services\EtiquetaService;
 use App\Services\PdfDesignImportService;
 use App\Services\PdfDesignSanitizer;
 use App\Services\PdfDesignTransferService;
+use App\Services\TemplatePagePropagator;
 use Carbon\Carbon;
 use Illuminate\Database\QueryException;
 use Illuminate\Http\Request;
@@ -92,6 +93,10 @@ class ProductPdfDesignController extends Controller
             $query->where('is_published', $request->boolean('isPublished'));
         }
 
+        if ($request->filled('isTemplate')) {
+            $query->where('is_template', $request->boolean('isTemplate'));
+        }
+
         // Usuario que creó el diseño.
         if ($userId = $request->query('userId')) {
             $query->where('user_id', $userId);
@@ -157,6 +162,10 @@ class ProductPdfDesignController extends Controller
             $this->logAudit(Auth::user(), 'Store Product Pdf Design', $request->all(), $boundsErrors);
             return $this->validationError($boundsErrors);
         }
+        if ($request->boolean('isTemplate') && ($chainError = $this->templateChainError($data))) {
+            $this->logAudit(Auth::user(), 'Store Product Pdf Design', $request->all(), $chainError);
+            return $this->validationError(['isTemplate' => [$chainError]]);
+        }
 
         $design = ProductPdfDesign::create([
             'label_shape_id' => $request->labelShapeId,
@@ -164,6 +173,7 @@ class ProductPdfDesignController extends Controller
             'name' => $request->name,
             'data' => $data,
             'is_published' => $request->boolean('isPublished'),
+            'is_template' => $request->boolean('isTemplate'),
             'status_id' => $request->statusId ?? 1,
         ]);
 
@@ -1016,11 +1026,25 @@ class ProductPdfDesignController extends Controller
             }
         }
 
+        $wasTemplate = (bool) $design->is_template;
+        $isTemplate = $request->has('isTemplate') ? $request->boolean('isTemplate') : $wasTemplate;
+        if ($isTemplate && ($chainError = $this->templateChainError($data))) {
+            $this->logAudit(Auth::user(), 'Update Product Pdf Design', $request->all(), $chainError);
+            return $this->validationError(['isTemplate' => [$chainError]]);
+        }
+
+        // Plantillas de diseño (PDF_PLANTILLAS_DISENO_BACK.md): se captura
+        // ANTES de guardar, para saber si alguna página de la plantilla se
+        // borró en este mismo guardado (hay que desvincular esas puntuales,
+        // aunque la plantilla siga siendo plantilla).
+        $oldPageIds = array_values(array_filter(array_column($design->data['pages'] ?? [], 'id')));
+
         $design->update([
             'label_shape_id' => $request->input('labelShapeId', $design->label_shape_id),
             'name' => $request->input('name', $design->name),
             'data' => $data,
             'is_published' => $request->has('isPublished') ? $request->boolean('isPublished') : $design->is_published,
+            'is_template' => $isTemplate,
             'status_id' => $request->input('statusId', $design->status_id),
             'fill_mode' => $request->input('fillMode', $design->fill_mode),
             'accumulation_group_attribute' => $request->input('accumulationGroupAttribute', $design->accumulation_group_attribute),
@@ -1032,9 +1056,22 @@ class ProductPdfDesignController extends Controller
             'pages_output_mode' => $request->input('pagesOutputMode', $design->pages_output_mode),
         ]);
 
+        $updatedDesigns = [];
+        if ($wasTemplate && !$isTemplate) {
+            // Se desmarcó: las páginas vinculadas quedan como están, solo pierden la referencia.
+            TemplatePagePropagator::unlinkTemplate($design->id);
+        } elseif ($isTemplate) {
+            $newPageIds = array_values(array_filter(array_column($design->data['pages'] ?? [], 'id')));
+            $removedPageIds = array_values(array_diff($oldPageIds, $newPageIds));
+            if ($removedPageIds) {
+                TemplatePagePropagator::unlinkTemplate($design->id, $removedPageIds);
+            }
+            $updatedDesigns = TemplatePagePropagator::propagateTemplate($design);
+        }
+
         $design->load(['products:id,name,sku', 'labelShape', 'generalStatus', 'user:id,name,lastName']);
         $this->logAudit(Auth::user(), 'Update Product Pdf Design', $request->all(), $design);
-        return $this->success($design, 'Diseño de PDF actualizado');
+        return $this->success($design, 'Diseño de PDF actualizado', ['updated_designs' => $updatedDesigns]);
     }
 
     /**
@@ -1193,9 +1230,24 @@ class ProductPdfDesignController extends Controller
     public function delete($id)
     {
         $design = $this->findObject(ProductPdfDesign::class, $id);
+        if ($design->is_template) {
+            TemplatePagePropagator::unlinkTemplate($design->id);
+        }
         $design->delete();
         $this->logAudit(Auth::user(), 'Delete Product Pdf Design', $id, $design);
         return $this->success($design, 'Diseño de PDF eliminado');
+    }
+
+    /**
+     * Diseños con páginas vinculadas a esta plantilla, sin modificar nada —
+     * el front lo llama antes de guardar para avisar "esto va a actualizar N
+     * diseños" (ver PDF_PLANTILLAS_DISENO_BACK.md).
+     */
+    public function templateUsage($id)
+    {
+        $design = $this->findObject(ProductPdfDesign::class, $id);
+        $usage = TemplatePagePropagator::usageForTemplate($design->id);
+        return $this->success($usage, 'Diseños que usan esta plantilla');
     }
 
     /**
@@ -1680,8 +1732,26 @@ class ProductPdfDesignController extends Controller
             'data.pages.*.elements.*.fill.color.value' => 'required_with:data.pages.*.elements.*.fill.color|string|max:64',
             'data.pages.*.elements.*.fill.image' => 'required_if:data.pages.*.elements.*.fill.type,image|string|starts_with:pdf-element-images/',
             'isPublished' => 'nullable|boolean',
+            // Plantillas de diseño (ver PDF_PLANTILLAS_DISENO_BACK.md).
+            'isTemplate' => 'nullable|boolean',
             'statusId' => 'nullable|exists:general_statuses,id',
         ];
+    }
+
+    /**
+     * "Una plantilla no puede tener páginas vinculadas a otra plantilla"
+     * (PDF_PLANTILLAS_DISENO.md sección 5): si este diseño va a quedar
+     * marcado `is_template`, ninguna de sus propias páginas puede seguir a
+     * otra plantilla — sin cadenas.
+     */
+    private function templateChainError(array $data): ?string
+    {
+        foreach (($data['pages'] ?? []) as $page) {
+            if (is_array($page) && !empty($page['template_ref'])) {
+                return 'Una plantilla no puede tener páginas vinculadas a otra plantilla.';
+            }
+        }
+        return null;
     }
 
     /**
@@ -4619,6 +4689,14 @@ class ProductPdfDesignController extends Controller
                 }
                 if (!empty($page['layout_groups']) && is_array($page['layout_groups'])) {
                     $page['layout_groups'] = PdfDesignSanitizer::sanitizeLayoutGroups($page['layout_groups']);
+                }
+                if (array_key_exists('template_ref', $page)) {
+                    $templateRef = PdfDesignSanitizer::sanitizeTemplateRef($page['template_ref']);
+                    if ($templateRef === null) {
+                        unset($page['template_ref']);
+                    } else {
+                        $page['template_ref'] = $templateRef;
+                    }
                 }
                 return $page;
             }, $data['pages']);

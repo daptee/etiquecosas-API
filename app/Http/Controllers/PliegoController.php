@@ -571,7 +571,6 @@ class PliegoController extends Controller
         }
         return array_filter([
             'enabled' => (bool) ($c['enabled'] ?? false),
-            'width_cm' => isset($c['width_cm']) ? (float) $c['width_cm'] : null,
             'color' => $c['color'] ?? null,
             'labels' => array_key_exists('labels', $c) ? (bool) $c['labels'] : null,
             'slots' => array_key_exists('slots', $c) ? (bool) $c['slots'] : null,

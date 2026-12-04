@@ -13,7 +13,11 @@ namespace App\Services;
  */
 class CutLineGeometry
 {
-    public const DEFAULT_WIDTH_CM = 0.03;
+    // Grosor fijo del trazo: 0.2 mm. Ya no se configura (se ignora cut_lines.width_cm).
+    public const WIDTH_CM = 0.02;
+    public const DEFAULT_WIDTH_CM = self::WIDTH_CM;
+    // Límite del desplazamiento general de la página (cut_lines.offset_mm).
+    public const MAX_OFFSET_MM = 50;
     public const DEFAULT_COLOR_HEX = '#FF00FF';
     private const MIN_SIZE_CM = 0.1;
     // Aproximación de un cuarto de círculo con una bezier cúbica.
@@ -30,14 +34,25 @@ class CutLineGeometry
             return null;
         }
 
-        $width = isset($cut['width_cm']) && is_numeric($cut['width_cm']) && $cut['width_cm'] > 0
-            ? (float) $cut['width_cm']
-            : self::DEFAULT_WIDTH_CM;
-
         return [
-            'width_cm' => $width,
+            'width_cm' => self::WIDTH_CM,
+            'offset_mm' => self::offsetMm($page),
             'color' => self::parsearColor($cut['color'] ?? null),
         ];
+    }
+
+    /**
+     * Desplazamiento general de las líneas de la página (cut_lines.offset_mm),
+     * en mm: positivo = hacia afuera, negativo = hacia adentro. Se suma al
+     * cut_vertical_cm / cut_horizontal_cm de cada etiqueta.
+     */
+    public static function offsetMm(array $page): float
+    {
+        $v = $page['cut_lines']['offset_mm'] ?? 0;
+        if (!is_numeric($v)) {
+            return 0.0;
+        }
+        return max(-self::MAX_OFFSET_MM, min(self::MAX_OFFSET_MM, (float) $v));
     }
 
     /**
@@ -45,6 +60,7 @@ class CutLineGeometry
      */
     public static function trazadosPagina(array $page): array
     {
+        $offsetCm = self::offsetMm($page) / 10;
         $trazados = [];
         foreach ($page['elements'] ?? [] as $el) {
             if (($el['type'] ?? null) !== 'background') {
@@ -53,15 +69,15 @@ class CutLineGeometry
             if (($el['cut_line'] ?? 'auto') === 'hidden') {
                 continue;
             }
-            $trazados[] = self::trazadoEtiqueta($el);
+            $trazados[] = self::trazadoEtiqueta($el, $offsetCm);
         }
         return $trazados;
     }
 
-    private static function trazadoEtiqueta(array $el): array
+    private static function trazadoEtiqueta(array $el, float $offsetCm = 0): array
     {
-        $v = (float) ($el['cut_vertical_cm'] ?? 0);
-        $h = (float) ($el['cut_horizontal_cm'] ?? 0);
+        $v = (float) ($el['cut_vertical_cm'] ?? 0) + $offsetCm;
+        $h = (float) ($el['cut_horizontal_cm'] ?? 0) + $offsetCm;
         $elX = (float) ($el['x_cm'] ?? 0);
         $elY = (float) ($el['y_cm'] ?? 0);
         $elW = (float) ($el['width_cm'] ?? 1);

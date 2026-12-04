@@ -23,7 +23,8 @@ El botón "Descargar" normal **no cambia**: sigue sin mandar `cut_lines`.
 
 - Una página por hoja del diseño, en el mismo orden y con el mismo tamaño. Se puede superponer 1 a 1 con el PDF del arte.
 - Solo trazos vectoriales: sin relleno, línea continua y en un color directo (spot) llamado `CutContour`, que es el que leen los plotters. No hay texto, íconos ni fondos.
-- El grosor sale de `cut_lines.width_cm` de la página. Si falta, se usa `0.03`.
+- El grosor es fijo: **0.2 mm** (`0.02` cm). `cut_lines.width_cm` se ignora aunque esté guardado.
+- Todas las líneas de la página se pueden mover hacia afuera o hacia adentro con `cut_lines.offset_mm` (ver abajo).
 - El color sale de `cut_lines.color` de la página, `hex` o `cmyk`. Si falta, se usa `#FF00FF`.
 - Una hoja sin `cut_lines.enabled: true` sale en blanco. Se mantiene igual, para que las páginas sigan coincidiendo con el diseño.
 - Pesa unos pocos KB y se genera al instante: no pasa por el render del arte.
@@ -31,6 +32,15 @@ El botón "Descargar" normal **no cambia**: sigue sin mandar `cut_lines`.
 ## Datos que usa (ya los guardan, no hay cambios en el guardado)
 
 **Por página** (`data.pages[].cut_lines`): si no existe, o `enabled` no es `true`, esa página no dibuja ninguna línea.
+
+| Campo | Qué hace |
+|---|---|
+| `enabled` | `true` para que la página tenga líneas de corte. |
+| `color` | `hex` o `cmyk`. Si falta, `#FF00FF`. |
+| `offset_mm` | **Nuevo.** Mueve todas las líneas de la página, en mm: positivo hacia afuera y negativo hacia adentro. Si falta vale `0`. Se limita a ±50 mm. |
+| `width_cm` | **Ya no se usa.** El grosor es fijo de 0.2 mm. |
+
+`offset_mm` se suma al desplazamiento propio de cada etiqueta (`cut_vertical_cm` y `cut_horizontal_cm`, ver abajo). Mueve cada borde esa distancia: con `offset_mm: 2`, una etiqueta de 40 × 20 mm tiene una línea de 44 × 24 mm, con el mismo centro. En etiquetas redondeadas el radio de la esquina crece o se achica en la misma medida.
 
 **Por etiqueta**: solo los elementos `type: "background"`. Los `text`, `icon` y `shape` no generan línea.
 
@@ -57,7 +67,15 @@ Las páginas con `source: { designId, pageId }` toman de la página origen sus e
 
 ## Qué cambiar en el front
 
-El front ya descarga esto bien. Llama al preview con `cut_lines=1` y lo guarda como PDF (`FileHelper.downloadPDF`, con nombre `<diseño> - corte.pdf`). Solo conviene actualizar el texto del botón, que hoy dice que el PDF trae 2 capas:
+**Configuración de la página (`PageConfig.vue`):**
+
+- Quitar el campo de grosor. No hace falta borrar `width_cm` de lo que ya está guardado: el back lo ignora.
+- Agregar el campo **"Desplazar línea (mm)"**: un número con decimales, de −50 a 50, `0` por defecto. Se guarda en `page.cut_lines.offset_mm`. Conviene explicar en el campo que positivo es hacia afuera y negativo hacia adentro.
+- La línea de corte que se dibuja en el canvas del editor tiene que sumar `offset_mm / 10` (en cm) a `cut_vertical_cm` y `cut_horizontal_cm` de cada etiqueta, para que coincida con el PDF.
+- Las páginas prestadas (`source`) toman el `offset_mm` de la página origen, igual que el resto de `cut_lines`.
+- Los pliegos ya toman este desplazamiento de las páginas de los diseños. No hay que hacer nada ahí.
+
+**Descarga:** el front ya descarga esto bien. Llama al preview con `cut_lines=1` y lo guarda como PDF (`FileHelper.downloadPDF`, con nombre `<diseño> - corte.pdf`). Solo conviene actualizar el texto del botón, que hoy dice que el PDF trae 2 capas:
 
 - `components/productPdfDesigns/editor/EditorTopBar.vue`: `subtitle="PDF con 2 capas: arte y corte"` → `subtitle="PDF solo con las líneas de corte"`.
 - `components/productPdfDesigns/editor/PageConfig.vue`: el texto de ayuda dice que las líneas "se exportan en su propia capa". Ahora se exportan en su propio PDF.

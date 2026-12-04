@@ -683,8 +683,8 @@ class PliegoService
         $c = is_array($pliego->cut_lines) ? $pliego->cut_lines : [];
         return [
             'enabled' => ($c['enabled'] ?? false) === true,
-            'width_cm' => isset($c['width_cm']) && is_numeric($c['width_cm']) && $c['width_cm'] > 0
-                ? (float) $c['width_cm'] : CutLineGeometry::DEFAULT_WIDTH_CM,
+            // Grosor fijo (0.2 mm), igual que en el editor de PDFs.
+            'width_cm' => CutLineGeometry::WIDTH_CM,
             'color' => is_array($c['color'] ?? null) ? $c['color'] : ['mode' => 'hex', 'value' => CutLineGeometry::DEFAULT_COLOR_HEX],
             'labels' => ($c['labels'] ?? true) !== false,
             'slots' => ($c['slots'] ?? false) === true,
