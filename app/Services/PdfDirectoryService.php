@@ -165,6 +165,7 @@ class PdfDirectoryService
         $resultado = [
             'fecha' => $fecha,
             'pdfs_pedidos' => [],
+            'pdfs_prueba' => [],
             'extras' => []
         ];
 
@@ -182,6 +183,28 @@ class PdfDirectoryService
 
             foreach ($pdfFiles as $pdf) {
                 $resultado['pdfs_pedidos'][] = [
+                    'nombre' => $pdf->getFilename(),
+                    'ruta' => $pdf->getPathname(),
+                    'tamanio' => $pdf->getSize(),
+                    'fecha_modificacion' => date('Y-m-d H:i:s', $pdf->getMTime()),
+                    'design_id' => self::resolveDesignIdFromFilename($pdf->getFilename()),
+                ];
+            }
+        }
+
+        // PDFs "prueba": descargas de prueba hechas desde la pantalla de
+        // diseños (ver EtiquetaService::generarEtiquetasDesdePaginas(),
+        // parámetro $esPrueba), no pedidos reales — no llevan un ventaId de
+        // una venta real, así que no se filtran por usuario/diseñador.
+        $carpetaPrueba = "{$carpetaPlanchas}/prueba";
+        if (is_dir($carpetaPrueba)) {
+            $pdfsPrueba = File::files($carpetaPrueba);
+            $pdfPruebaFiles = array_filter($pdfsPrueba, function($file) {
+                return $file->getExtension() === 'pdf';
+            });
+
+            foreach ($pdfPruebaFiles as $pdf) {
+                $resultado['pdfs_prueba'][] = [
                     'nombre' => $pdf->getFilename(),
                     'ruta' => $pdf->getPathname(),
                     'tamanio' => $pdf->getSize(),
@@ -310,6 +333,7 @@ class PdfDirectoryService
             };
 
             $resultado['pdfs_pedidos'] = array_values(array_filter($resultado['pdfs_pedidos'], $filtro));
+            $resultado['pdfs_prueba'] = array_values(array_filter($resultado['pdfs_prueba'], $filtro));
             $resultado['extras'] = array_values(array_filter($resultado['extras'], $filtro));
         }
 
@@ -325,6 +349,13 @@ class PdfDirectoryService
         $rutaPlanchas = storage_path("app/pdf/planchas/{$fecha}/{$nombrePdf}");
         if (file_exists($rutaPlanchas)) {
             return $rutaPlanchas;
+        }
+
+        // Buscar en la subcarpeta "prueba" (descargas de prueba desde la
+        // pantalla de diseños, ver getPdfsDeUnaFecha())
+        $rutaPrueba = storage_path("app/pdf/planchas/{$fecha}/prueba/{$nombrePdf}");
+        if (file_exists($rutaPrueba)) {
+            return $rutaPrueba;
         }
 
         // Buscar en cintas coser

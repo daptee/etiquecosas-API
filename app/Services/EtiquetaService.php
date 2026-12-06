@@ -339,7 +339,7 @@ class EtiquetaService
      * del front (product_pdf_designs), en vez de las vistas fijas por temática.
      * No modifica generarEtiquetas(): es el equivalente para diseños nuevos.
      */
-    public static function generarEtiquetasDesdeDesign(int $ventaId, ProductPdfDesign $design, $productOrder, array $nombres, $customColor, $customIcon, $fechaCompra = null, array $firstNames = [], array $lastNames = [], bool $cutLines = false): array
+    public static function generarEtiquetasDesdeDesign(int $ventaId, ProductPdfDesign $design, $productOrder, array $nombres, $customColor, $customIcon, $fechaCompra = null, array $firstNames = [], array $lastNames = [], bool $cutLines = false, bool $esPrueba = false): array
     {
         $pages = self::normalizarPaginasDesign($design->data ?? []);
         $sufijo = self::limpiarNombreArchivo(strtoupper($design->name ?: 'DESIGN'));
@@ -352,7 +352,7 @@ class EtiquetaService
         // que sigue armando un único PDF siempre — ver PDF_PAGINAS_COMBINADAS.md.
         return self::generarEtiquetasDesdePaginas(
             $ventaId, $pages, $sufijo, "design:{$design->id}", $productOrder,
-            $nombres, $customColor, $customIcon, $fechaCompra, $firstNames, $lastNames, $cutLines, $design->paginasPorSeparado()
+            $nombres, $customColor, $customIcon, $fechaCompra, $firstNames, $lastNames, $cutLines, $design->paginasPorSeparado(), $esPrueba
         );
     }
 
@@ -403,14 +403,18 @@ class EtiquetaService
      * $cutLines: en vez del arte, un PDF SOLO con las líneas de corte de
      * las etiquetas (ver generarPdfLineasDeCorte). No pasa por dompdf.
      */
-    private static function generarEtiquetasDesdePaginas(int $ventaId, array $pages, string $sufijo, string $logId, $productOrder, array $nombres, $customColor, $customIcon, $fechaCompra = null, array $firstNames = [], array $lastNames = [], bool $cutLines = false, bool $separarPorPagina = false): array
+    private static function generarEtiquetasDesdePaginas(int $ventaId, array $pages, string $sufijo, string $logId, $productOrder, array $nombres, $customColor, $customIcon, $fechaCompra = null, array $firstNames = [], array $lastNames = [], bool $cutLines = false, bool $separarPorPagina = false, bool $esPrueba = false): array
     {
         self::$lastRenderError = null;
         $outputFiles = [];
         $fechaCarpeta = $fechaCompra
             ? Carbon::parse($fechaCompra)->setTimezone('America/Argentina/Buenos_Aires')->format('d-m-Y')
             : Carbon::now('America/Argentina/Buenos_Aires')->format('d-m-Y');
-        $dirPath = storage_path("app/pdf/planchas/{$fechaCarpeta}");
+        // $esPrueba: PDF bajado desde la pantalla de diseños (GET .../preview),
+        // no de una venta real — va en una subcarpeta "prueba" del mismo día
+        // para no mezclarse con los PDFs de pedidos reales que lee
+        // PdfDirectoryService (listado de "pedidos del día").
+        $dirPath = storage_path("app/pdf/planchas/{$fechaCarpeta}" . ($esPrueba ? '/prueba' : ''));
         if (!is_dir($dirPath)) mkdir($dirPath, 0755, true);
 
         $contexto = self::prepararContextoDesign($ventaId, $productOrder, $fechaCompra, $pages, $logId, $customIcon);
