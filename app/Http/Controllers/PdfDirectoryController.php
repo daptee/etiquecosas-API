@@ -275,8 +275,13 @@ class PdfDirectoryController extends Controller
                 );
             }
 
+            // Los PDFs "prueba" (carpeta prueba/, ver getRutaPdf()) no son de
+            // un pedido real, así que no tienen "dueño" que chequear.
+            $esPrueba = str_contains($rutaPdf, DIRECTORY_SEPARATOR . 'prueba' . DIRECTORY_SEPARATOR)
+                || str_contains($rutaPdf, '/prueba/');
+
             // Si es diseñador, verificar que el PDF pertenece a un pedido asignado
-            if ($profileId == 2 && !$this->ventaDelNombrePdfPerteneceAUsuario($nombrePdf, $user->id)) {
+            if ($profileId == 2 && !$esPrueba && !$this->ventaDelNombrePdfPerteneceAUsuario($nombrePdf, $user->id)) {
                 return $this->error(
                     'No tiene permisos para descargar este PDF',
                     403
@@ -314,7 +319,10 @@ class PdfDirectoryController extends Controller
                 return $this->error('PDF no encontrado', 404);
             }
 
-            if ($profileId == 2 && !$this->ventaDelNombrePdfPerteneceAUsuario($nombrePdf, $user->id)) {
+            $esPrueba = str_contains($rutaPdf, DIRECTORY_SEPARATOR . 'prueba' . DIRECTORY_SEPARATOR)
+                || str_contains($rutaPdf, '/prueba/');
+
+            if ($profileId == 2 && !$esPrueba && !$this->ventaDelNombrePdfPerteneceAUsuario($nombrePdf, $user->id)) {
                 return $this->error('No tiene permisos para ver este PDF', 403);
             }
 

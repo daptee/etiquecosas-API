@@ -1616,7 +1616,10 @@ class ProductPdfDesignController extends Controller
                 [$firstName],
                 [$lastName],
                 // ?cut_lines=1: PDF solo con las líneas de corte, sin el arte.
-                $request->boolean('cut_lines')
+                $request->boolean('cut_lines'),
+                // Vista previa de la pantalla de diseños, no una venta real —
+                // va a la subcarpeta "prueba" del día (ver generarEtiquetasDesdePaginas).
+                true
             );
         } catch (\Throwable $e) {
             return response()->json([
