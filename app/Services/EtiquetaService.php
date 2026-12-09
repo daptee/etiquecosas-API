@@ -1481,7 +1481,8 @@ class EtiquetaService
                 $el['resolved_text'],
                 (int) ($el['max_lines'] ?? 3),
                 (int) ($el['max_chars_per_line'] ?? 10),
-                $firstNameTransformado
+                $firstNameTransformado,
+                ($el['surname_new_line'] ?? true) !== false
             );
             $el['resolved_text_html'] = self::renglonesAHtml($el['resolved_lines'], (int) ($el['min_lines'] ?? 1));
             $el['resolved_font_size_px'] = self::resolverTamanoFuente($el);
@@ -1711,12 +1712,16 @@ class EtiquetaService
      * entra en esa última línea se DESCARTA (no se muestra), no se lo pega
      * atrás sin límite de ancho.
      */
-    private static function dividirEnRenglones(string $texto, int $maxLines, int $maxCharsPerLine, ?string $firstName): array
+    private static function dividirEnRenglones(string $texto, int $maxLines, int $maxCharsPerLine, ?string $firstName, bool $surnameNewLine = true): array
     {
         $maxLines = max(1, $maxLines);
         $texto = self::normalizarEspacios($texto);
 
-        if ($firstName !== null && $firstName !== '') {
+        // surname_new_line (ver PDF_APELLIDO_NUEVA_LINEA.md): desactivado,
+        // el nombre completo se corta como cualquier otro texto ("Modo B",
+        // el mismo cortarPorPalabras() de más abajo) — no se separa nombre
+        // de apellido en renglones distintos.
+        if ($surnameNewLine && $firstName !== null && $firstName !== '') {
             $firstNameTrim = self::normalizarEspacios($firstName);
 
             if (mb_strlen($texto, 'UTF-8') <= $maxCharsPerLine) {

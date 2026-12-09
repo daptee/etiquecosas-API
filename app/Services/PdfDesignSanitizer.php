@@ -112,6 +112,12 @@ class PdfDesignSanitizer
             if (isset($el['length_rules_enabled'])) {
                 $el['length_rules_enabled'] = $el['length_rules_enabled'] === true;
             }
+            // Ver PDF_APELLIDO_NUEVA_LINEA.md: sin el campo (diseños viejos),
+            // EtiquetaService::dividirEnRenglones() lo toma como true — acá
+            // solo se castea si vino, no se fuerza un default.
+            if (isset($el['surname_new_line'])) {
+                $el['surname_new_line'] = $el['surname_new_line'] === true;
+            }
             if (!empty($el['line_height_rules']) && is_array($el['line_height_rules'])) {
                 $el['line_height_rules'] = array_slice(array_map(function ($rule) {
                     return [
