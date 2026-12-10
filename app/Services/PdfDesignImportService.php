@@ -513,7 +513,7 @@ class PdfDesignImportService
      */
     public static function elementSignature(array $el): string
     {
-        unset($el['id'], $el['group_id']);
+        unset($el['id'], $el['group_id'], $el['label_variant_ref']);
         $json = json_encode(self::normalizeForSignature($el), JSON_UNESCAPED_UNICODE);
         $json = str_replace('\\/', '/', $json); // JSON.stringify no escapa "/".
 
