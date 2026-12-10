@@ -63,66 +63,13 @@ class RebuildPdfDesignGrid extends Command
                 $elements,
                 fn($el) => is_array($el) && ($el['type'] ?? null) === 'background'
             ));
-            if (count($backgrounds) < 2) {
+
+            $cellRecords = count($backgrounds) >= 2
+                ? $this->cellRecordsDesdeFondos($elements, $backgrounds)
+                : $this->cellRecordsSinFondo($elements);
+
+            if (!$cellRecords) {
                 continue;
-            }
-
-            // Grupo de fondos más numeroso con el mismo tamaño — la celda
-            // repetida real (un logo/fondo suelto de otro tamaño no forma
-            // grupo y queda afuera solo).
-            $grupos = [];
-            foreach ($backgrounds as $bg) {
-                $clave = round((float) $bg['width_cm'], 2) . 'x' . round((float) $bg['height_cm'], 2);
-                $grupos[$clave][] = $bg;
-            }
-            uasort($grupos, fn($a, $b) => count($b) <=> count($a));
-            $grupoElegido = reset($grupos);
-            $claveElegida = key($grupos);
-
-            if (count($grupoElegido) < 2) {
-                continue;
-            }
-
-            // A cada fondo de la celda se le empareja cualquier otro
-            // elemento (texto, ícono) cuyo CENTRO caiga dentro de su caja
-            // (con un margen chico) — mismo criterio "a qué celda
-            // pertenece" que ya usa el editor/import para fondo+ícono+texto.
-            $otros = array_values(array_filter(
-                $elements,
-                fn($el) => is_array($el) && ($el['type'] ?? null) !== 'background'
-            ));
-            $reclamados = [];
-            $cellRecords = [];
-
-            foreach ($grupoElegido as $bg) {
-                $x0 = (float) $bg['x_cm'] - self::TOLERANCIA_CM;
-                $y0 = (float) $bg['y_cm'] - self::TOLERANCIA_CM;
-                $x1 = (float) $bg['x_cm'] + (float) $bg['width_cm'] + self::TOLERANCIA_CM;
-                $y1 = (float) $bg['y_cm'] + (float) $bg['height_cm'] + self::TOLERANCIA_CM;
-
-                $companeros = [$bg];
-                foreach ($otros as $el) {
-                    $id = $el['id'] ?? null;
-                    if ($id === null || isset($reclamados[$id])) {
-                        continue;
-                    }
-                    $cx = (float) $el['x_cm'] + (float) $el['width_cm'] / 2;
-                    $cy = (float) $el['y_cm'] + (float) $el['height_cm'] / 2;
-                    if ($cx >= $x0 && $cx <= $x1 && $cy >= $y0 && $cy <= $y1) {
-                        $companeros[] = $el;
-                        $reclamados[$id] = true;
-                    }
-                }
-
-                $cellRecords[] = [
-                    'shape' => 'rebuilt-' . $claveElegida,
-                    'x_cm' => (float) $bg['x_cm'],
-                    'y_cm' => (float) $bg['y_cm'],
-                    'width_cm' => (float) $bg['width_cm'],
-                    'height_cm' => (float) $bg['height_cm'],
-                    'element_ids' => array_column($companeros, 'id'),
-                    'elements' => $companeros,
-                ];
             }
 
             $gridsNuevo = PdfDesignImportService::detectGrids($cellRecords);
@@ -159,5 +106,115 @@ class RebuildPdfDesignGrid extends Command
         $this->info("Diseño {$design->id} actualizado.");
 
         return self::SUCCESS;
+    }
+
+    /**
+     * Caso normal: hay un fondo (rectángulo de color) repetido por celda. Se
+     * agrupan los fondos por tamaño, se toma el grupo más numeroso (la celda
+     * repetida real) y a cada fondo se le empareja cualquier otro elemento
+     * (texto, ícono) cuyo CENTRO caiga dentro de su caja.
+     */
+    private function cellRecordsDesdeFondos(array $elements, array $backgrounds): array
+    {
+        $grupos = [];
+        foreach ($backgrounds as $bg) {
+            $clave = round((float) $bg['width_cm'], 2) . 'x' . round((float) $bg['height_cm'], 2);
+            $grupos[$clave][] = $bg;
+        }
+        uasort($grupos, fn($a, $b) => count($b) <=> count($a));
+        $grupoElegido = reset($grupos);
+        $claveElegida = key($grupos);
+
+        if (count($grupoElegido) < 2) {
+            return [];
+        }
+
+        $otros = array_values(array_filter(
+            $elements,
+            fn($el) => is_array($el) && ($el['type'] ?? null) !== 'background'
+        ));
+        $reclamados = [];
+        $cellRecords = [];
+
+        foreach ($grupoElegido as $bg) {
+            $x0 = (float) $bg['x_cm'] - self::TOLERANCIA_CM;
+            $y0 = (float) $bg['y_cm'] - self::TOLERANCIA_CM;
+            $x1 = (float) $bg['x_cm'] + (float) $bg['width_cm'] + self::TOLERANCIA_CM;
+            $y1 = (float) $bg['y_cm'] + (float) $bg['height_cm'] + self::TOLERANCIA_CM;
+
+            $companeros = [$bg];
+            foreach ($otros as $el) {
+                $id = $el['id'] ?? null;
+                if ($id === null || isset($reclamados[$id])) {
+                    continue;
+                }
+                $cx = (float) $el['x_cm'] + (float) $el['width_cm'] / 2;
+                $cy = (float) $el['y_cm'] + (float) $el['height_cm'] / 2;
+                if ($cx >= $x0 && $cx <= $x1 && $cy >= $y0 && $cy <= $y1) {
+                    $companeros[] = $el;
+                    $reclamados[$id] = true;
+                }
+            }
+
+            $cellRecords[] = [
+                'shape' => 'rebuilt-' . $claveElegida,
+                'x_cm' => (float) $bg['x_cm'],
+                'y_cm' => (float) $bg['y_cm'],
+                'width_cm' => (float) $bg['width_cm'],
+                'height_cm' => (float) $bg['height_cm'],
+                'element_ids' => array_column($companeros, 'id'),
+                'elements' => $companeros,
+            ];
+        }
+
+        return $cellRecords;
+    }
+
+    /**
+     * Diseños sin ningún elemento `background` (ej. variantes "blanco y
+     * negro": la celda es un solo texto suelto, sin caja de fondo). Se
+     * agrupan TODOS los elementos por tamaño (ancho×alto redondeado); los
+     * grupos de un solo elemento se descartan (es el texto suelto del
+     * pedido, nunca se repite). Si queda más de un grupo (ej. la primera
+     * columna un poco más angosta que el resto por el margen) se funden
+     * todos en una sola celda "shape" con el tamaño del grupo más grande,
+     * para que detectGrids() los vea como una única grilla en vez de
+     * partirla en dos por una diferencia de ancho de un par de mm.
+     */
+    private function cellRecordsSinFondo(array $elements): array
+    {
+        $candidatos = array_values(array_filter($elements, fn($el) => is_array($el) && isset($el['id'])));
+
+        $grupos = [];
+        foreach ($candidatos as $el) {
+            $clave = round((float) $el['width_cm'], 2) . 'x' . round((float) $el['height_cm'], 2);
+            $grupos[$clave][] = $el;
+        }
+        // Los grupos de un solo elemento son texto suelto (ej. pedido), no celdas repetidas.
+        $grupos = array_filter($grupos, fn($g) => count($g) >= 2);
+        if (count($grupos) < 1) {
+            return [];
+        }
+        uasort($grupos, fn($a, $b) => count($b) <=> count($a));
+        $masNumeroso = reset($grupos);
+        $anchoRef = round((float) $masNumeroso[0]['width_cm'], 2);
+        $altoRef = round((float) $masNumeroso[0]['height_cm'], 2);
+
+        $cellRecords = [];
+        foreach ($grupos as $grupo) {
+            foreach ($grupo as $el) {
+                $cellRecords[] = [
+                    'shape' => 'rebuilt-sin-fondo',
+                    'x_cm' => (float) $el['x_cm'],
+                    'y_cm' => (float) $el['y_cm'],
+                    'width_cm' => $anchoRef,
+                    'height_cm' => $altoRef,
+                    'element_ids' => [$el['id']],
+                    'elements' => [$el],
+                ];
+            }
+        }
+
+        return $cellRecords;
     }
 }
