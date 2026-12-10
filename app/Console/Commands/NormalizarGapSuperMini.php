@@ -3,6 +3,7 @@
 namespace App\Console\Commands;
 
 use App\Models\ProductPdfDesign;
+use App\Services\PdfDesignImportService;
 use App\Services\PdfDesignSanitizer;
 use Illuminate\Console\Command;
 use Illuminate\Support\Facades\DB;
@@ -87,7 +88,7 @@ class NormalizarGapSuperMini extends Command
                         }
                         $corrimiento = round($fila * $delta, 2);
 
-                        foreach ((array) $miembros as $miembro) {
+                        foreach ((array) $miembros as $i => $miembro) {
                             $id = $miembro['id'] ?? null;
                             if ($id === null || !isset($indexById[$id])) {
                                 continue;
@@ -97,6 +98,15 @@ class NormalizarGapSuperMini extends Command
                                 $data['pages'][$pageIdx]['elements'][$idx]['y_cm'] - $corrimiento,
                                 2
                             );
+                            // El `sig` guardado en members queda desactualizado en cuanto se
+                            // mueve el elemento: "Generar grilla" (front) lo compara contra el
+                            // elemento actual para decidir si la celda "sigue intacta" al
+                            // reescalar — si no se recalcula acá, el front la ve como "ya
+                            // modificada" y deja de regenerarla (bug real, visto en las
+                            // "Etiquetas SUPER MINI - {temática}" después de correr este mismo
+                            // comando).
+                            $data['pages'][$pageIdx]['grids'][$gridIdx]['members'][$slot][$i]['sig'] =
+                                PdfDesignImportService::elementSignature($data['pages'][$pageIdx]['elements'][$idx]);
                         }
                         $filasDesplazadas++;
                     }
