@@ -422,8 +422,14 @@ class PdfDesignImportService
      * (`sig`) deja de coincidir, el editor la trata como "modificada" y no la
      * vuelve a tocar — mismo comportamiento que tendría una grilla generada
      * a mano en el front.
+     *
+     * Público (no solo lo usa `import()`) porque también lo reutilizan los
+     * comandos de reparación de diseños ya guardados con `grids` roto/
+     * fragmentado (ver RebuildPdfDesignGrid) — reconstruyen su propio
+     * `$cellRecords` a partir de `page.elements` ya guardados, en vez de a
+     * partir del parseo de un PDF.
      */
-    private static function detectGrids(array $cellRecords): array
+    public static function detectGrids(array $cellRecords): array
     {
         $groups = [];
         foreach ($cellRecords as $cell) {
