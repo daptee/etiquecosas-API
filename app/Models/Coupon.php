@@ -33,6 +33,7 @@ class Coupon extends Model
         'tiered_discounts_enabled',
         'tiered_discounts',
         'flash_enabled',
+        'allows_free_checkout',
     ];
 
     protected $casts = [
@@ -45,6 +46,7 @@ class Coupon extends Model
         'tiered_discounts_enabled' => 'boolean',
         'tiered_discounts' => 'array',
         'flash_enabled' => 'boolean',
+        'allows_free_checkout' => 'boolean',
     ];
 
     public function status()

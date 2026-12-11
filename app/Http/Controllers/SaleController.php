@@ -500,6 +500,25 @@ class SaleController extends Controller
         $shippingCost = $request->shipping_cost ?? 0;
         $total = $subtotal + $shippingCost;
 
+        // 🎁 Compra sin cargo: si los cupones dejan la venta en $0, Mercado
+        // Pago no puede cobrarla (no acepta preferencias con monto 0). Solo se
+        // permite si algún cupón tiene allows_free_checkout y todos los
+        // cupones son válidos — se valida acá, antes de crear nada, porque el
+        // discount_amount lo calcula el front y no se puede confiar en él.
+        $requestedDiscount = $this->requestedDiscountTotal($request);
+        $isFreeCheckout = ($total - $requestedDiscount) <= 0;
+
+        // Total que efectivamente queda guardado en la venta (con descuento).
+        $expectedStoredTotal = $requestedDiscount > 0 ? max(0, $total - $requestedDiscount) : $total;
+
+        if ($isFreeCheckout) {
+            $freeCheckoutError = $this->validateFreeCheckoutCoupons($request, $client);
+            if ($freeCheckoutError) {
+                $this->logAudit(null, 'Free Checkout Rejected', $request->all(), $freeCheckoutError);
+                return $this->error($freeCheckoutError, 422, ['code' => 'FREE_CHECKOUT_NOT_ALLOWED']);
+            }
+        }
+
         $fbData = array_filter([
             'fbc'               => $request->fbc ?? null,
             'fbp'               => $request->fbp ?? null,
@@ -531,7 +550,15 @@ class SaleController extends Controller
                     $recoveredParentSale->is_recovered_cart = true;
                     $recoveredParentSale->save();
 
+                    if ($isFreeCheckout) {
+                        $stockError = $this->approveFreeSale($recoveredParentSale);
+                        if ($stockError) {
+                            return $stockError;
+                        }
+                    }
+
                     $recoveredParentSale->load(['client', 'products.product', 'products.variant', 'shippingMethod', 'locality', 'coupons']);
+                    $recoveredParentSale->setAttribute('requires_payment', !$isFreeCheckout);
                     $this->logAudit(Auth::user() ?? null, 'Recovered Cart Reused Original Sale', $request->all(), $recoveredParentSale);
                     return $this->success($recoveredParentSale, 'Venta creada correctamente');
                 }
@@ -550,8 +577,10 @@ class SaleController extends Controller
 
         $possibleDuplicate = Sale::where('client_id', $client->id)
             ->where('channel_id', $request->channel_id)
-            ->where('total', $total)
-            ->where('sale_status_id', $request->sale_status_id)
+            ->where('total', $expectedStoredTotal)
+            // Una venta sin cargo se aprueba al instante (estado 1), así que el
+            // doble click tiene que encontrarla también ya aprobada.
+            ->whereIn('sale_status_id', $isFreeCheckout ? [$request->sale_status_id, 1] : [$request->sale_status_id])
             ->when($request->sale_id, function ($query) use ($request) {
                 $query->where('sale_id', $request->sale_id);
             }, function ($query) {
@@ -575,6 +604,7 @@ class SaleController extends Controller
 
             if ($duplicateSignature === $productsSignature) {
                 $possibleDuplicate->load(['client', 'products.product', 'products.variant', 'shippingMethod', 'locality', 'coupons']);
+                $possibleDuplicate->setAttribute('requires_payment', $possibleDuplicate->sale_status_id == 8);
                 $this->logAudit(Auth::user() ?? null, 'Duplicate Sale Prevented', $request->all(), $possibleDuplicate);
                 return $this->success($possibleDuplicate, 'Venta creada correctamente');
             }
@@ -647,7 +677,7 @@ class SaleController extends Controller
 
             if ($totalDiscount > 0) {
                 $sale->discount_amount = $totalDiscount;
-                $sale->total = $sale->subtotal + $sale->shipping_cost - $totalDiscount;
+                $sale->total = max(0, $sale->subtotal + $sale->shipping_cost - $totalDiscount);
                 $sale->save();
             }
 
@@ -680,10 +710,125 @@ class SaleController extends Controller
                 $sale->save();
                 return $this->error('Stock insuficiente para confirmar el pedido', 422, $e->getErrors());
             }
+        } elseif ($isFreeCheckout) {
+            $stockError = $this->approveFreeSale($sale);
+            if ($stockError) {
+                return $stockError;
+            }
         }
+
+        // El front usa este flag para saber si tiene que ir a Mercado Pago
+        // o directo a la pantalla de éxito.
+        $sale->setAttribute('requires_payment', $sale->sale_status_id == 8);
 
         $this->logAudit(Auth::user() ?? null, 'Add Sale', $request->all(), $sale);
         return $this->success($sale, 'Venta creada correctamente');
+    }
+
+    /**
+     * Suma de los descuentos que manda el front (coupons[] o coupon_code).
+     */
+    private function requestedDiscountTotal(Request $request): float
+    {
+        if ($request->coupons) {
+            return (float) collect($request->coupons)->sum(fn($c) => (float) ($c['discount_amount'] ?? 0));
+        }
+
+        if ($request->coupon_code) {
+            return (float) ($request->discount_amount ?? 0);
+        }
+
+        return 0.0;
+    }
+
+    /**
+     * Valida que una venta que queda en $0 esté habilitada por un cupón.
+     * Devuelve el mensaje de error, o null si la compra sin cargo es válida.
+     */
+    private function validateFreeCheckoutCoupons(Request $request, Client $client): ?string
+    {
+        $codes = $request->coupons
+            ? collect($request->coupons)->pluck('coupon_code')
+            : collect([$request->coupon_code]);
+
+        $codes = $codes->filter()->unique()->values();
+
+        if ($codes->isEmpty()) {
+            return 'El total de la compra no puede ser $0';
+        }
+
+        $coupons = Coupon::with('status')->whereIn('code', $codes)->get();
+
+        if (!$coupons->contains(fn($c) => $c->allows_free_checkout)) {
+            return 'Los cupones aplicados no permiten realizar una compra sin cargo';
+        }
+
+        // Cancelado, Pendiente de pago y Pago rechazado no cuentan como usos
+        // (mismo criterio que CouponController::validateCoupon).
+        $notCountedStatuses = [5, 8, 9];
+        $now = now();
+
+        foreach ($coupons as $coupon) {
+            if (($coupon->status->name ?? null) !== 'Activo') {
+                return "El cupón {$coupon->code} no está activo";
+            }
+
+            if ($now->lt($coupon->date_from) || $now->gt($coupon->date_to)) {
+                return "El cupón {$coupon->code} está vencido o aún no está vigente";
+            }
+
+            if ($coupon->max_use_per_code > 0) {
+                $uses = $coupon->salesMany()->whereNotIn('sale_status_id', $notCountedStatuses)->count();
+                if ($uses >= $coupon->max_use_per_code) {
+                    return "El cupón {$coupon->code} alcanzó el máximo de usos permitidos";
+                }
+            }
+
+            if ($coupon->max_use_per_user > 0) {
+                $usesByClient = $coupon->salesMany()
+                    ->where('client_id', $client->id)
+                    ->whereNotIn('sale_status_id', $notCountedStatuses)
+                    ->count();
+                if ($usesByClient >= $coupon->max_use_per_user) {
+                    return "Ya usaste el cupón {$coupon->code} el máximo de veces permitidas";
+                }
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * Aprueba una venta sin cargo sin pasar por Mercado Pago: mismo flujo que
+     * el webhook al aprobar un pago (historial, mails, stock, PDFs, CAPI).
+     * Devuelve una respuesta de error si no hay stock, o null si se aprobó.
+     */
+    private function approveFreeSale(Sale $sale)
+    {
+        $previousStatus = $sale->sale_status_id;
+        $previousPaymentMethod = $sale->payment_method_id;
+
+        $freePaymentMethodId = PaymentMethod::where('name', 'Sin cargo (cupón)')->value('id');
+
+        $sale->sale_status_id = 1;
+        $sale->total = 0;
+        if ($freePaymentMethodId) {
+            $sale->payment_method_id = $freePaymentMethodId;
+        }
+        $sale->save();
+
+        Log::info('[free checkout] Venta sin cargo aprobada sin Mercado Pago', ['sale_id' => $sale->id]);
+
+        try {
+            $this->approveSale($sale);
+        } catch (InsufficientStockException $e) {
+            $sale->sale_status_id = $previousStatus;
+            $sale->payment_method_id = $previousPaymentMethod;
+            $sale->save();
+            return $this->error('Stock insuficiente para confirmar el pedido', 422, $e->getErrors());
+        }
+
+        return null;
     }
 
     public function update(Request $request, $id)

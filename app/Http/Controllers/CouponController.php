@@ -52,7 +52,8 @@ class CouponController extends Controller
                 'nxn_pay',
                 'tiered_discounts_enabled',
                 'tiered_discounts',
-                'flash_enabled'
+                'flash_enabled',
+                'allows_free_checkout'
             )
             ->with('status', 'categories:id', 'products:id');
 
@@ -138,6 +139,7 @@ class CouponController extends Controller
             'tiered_discounts_enabled',
             'tiered_discounts',
             'flash_enabled',
+            'allows_free_checkout',
         ]);
 
         $coupon->load('categories:id', 'products:id');
@@ -184,6 +186,7 @@ class CouponController extends Controller
         'tiered_discounts.*.nxn_buy' => 'required_if:tiered_discounts.*.type,NxN|nullable|integer|min:2',
         'tiered_discounts.*.nxn_pay' => 'required_if:tiered_discounts.*.type,NxN|nullable|integer|min:1|lt:tiered_discounts.*.nxn_buy',
         'flash_enabled' => 'boolean',
+        'allows_free_checkout' => 'boolean',
     ]);
 
     if ($validator->fails()) {
@@ -219,6 +222,7 @@ class CouponController extends Controller
         'tiered_discounts_enabled' => $request->tiered_discounts_enabled ?? false,
         'tiered_discounts' => $request->tiered_discounts ?? null,
         'flash_enabled' => $request->flash_enabled ?? false,
+        'allows_free_checkout' => $request->allows_free_checkout ?? false,
     ]);
 
     if (!empty($request->categories)) {
@@ -279,6 +283,7 @@ class CouponController extends Controller
         'tiered_discounts.*.nxn_buy' => 'required_if:tiered_discounts.*.type,NxN|nullable|integer|min:2',
         'tiered_discounts.*.nxn_pay' => 'required_if:tiered_discounts.*.type,NxN|nullable|integer|min:1|lt:tiered_discounts.*.nxn_buy',
         'flash_enabled' => 'boolean',
+        'allows_free_checkout' => 'boolean',
     ]);
 
     if ($validator->fails()) {
@@ -314,6 +319,7 @@ class CouponController extends Controller
         'tiered_discounts_enabled' => $request->tiered_discounts_enabled ?? false,
         'tiered_discounts' => $request->tiered_discounts ?? null,
         'flash_enabled' => $request->flash_enabled ?? false,
+        'allows_free_checkout' => $request->allows_free_checkout ?? false,
     ]);
 
     $coupon->categories()->sync($request->categories ?? []);
@@ -423,6 +429,7 @@ class CouponController extends Controller
             'tiered_discounts_enabled' => $coupon->tiered_discounts_enabled,
             'tiered_discounts' => $coupon->tiered_discounts,
             'flash_enabled' => $coupon->flash_enabled,
+            'allows_free_checkout' => $coupon->allows_free_checkout,
             'categories' => $coupon->categories,
             'products' => $coupon->products,
         ];

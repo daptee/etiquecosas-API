@@ -89,7 +89,16 @@ class MercadoPagoController extends Controller
             ];
         }
 
-        Log::info('services.mercadopago.token: ' . config('services.mercadopago.token'));
+        // Mercado Pago no acepta preferencias con monto 0: las ventas sin cargo
+        // se aprueban en POST /sales (cupón con allows_free_checkout) y no
+        // deberían llegar acá.
+        $preferenceTotal = collect($items)->sum(fn($i) => $i['unit_price'] * $i['quantity']);
+        if ($preferenceTotal <= 0) {
+            return response()->json([
+                'error' => 'La venta no tiene monto a pagar',
+                'code' => 'NO_PAYMENT_REQUIRED',
+            ], 422);
+        }
 
         $url_front = config('services.front_url');
 
@@ -120,6 +129,19 @@ class MercadoPagoController extends Controller
             ->post('https://api.mercadopago.com/checkout/preferences', $preferenceData);
 
         $data = $response->json();
+
+        if (!$response->successful() || empty($data['init_point'])) {
+            Log::error('Error creando preferencia en Mercado Pago', [
+                'sale_id' => $sale->id,
+                'status' => $response->status(),
+                'response' => $response->body(),
+            ]);
+
+            return response()->json([
+                'error' => 'No se pudo generar el pago. Intentá nuevamente.',
+                'code' => 'PREFERENCE_ERROR',
+            ], 502);
+        }
 
         return response()->json([
             'message' => 'Información de pago creada',
