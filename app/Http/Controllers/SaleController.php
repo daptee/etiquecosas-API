@@ -757,7 +757,7 @@ class SaleController extends Controller
             return 'El total de la compra no puede ser $0';
         }
 
-        $coupons = Coupon::with('status')->whereIn('code', $codes)->get();
+        $coupons = Coupon::whereIn('code', $codes)->get();
 
         if (!$coupons->contains(fn($c) => $c->allows_free_checkout)) {
             return 'Los cupones aplicados no permiten realizar una compra sin cargo';
@@ -768,11 +768,10 @@ class SaleController extends Controller
         $notCountedStatuses = [5, 8, 9];
         $now = now();
 
+        // Mismas reglas que CouponController::validateCoupon (vigencia y usos).
+        // El estado del cupón (Borrador/Activo/...) no se valida: en la práctica
+        // casi todos los cupones en uso quedan en "Borrador".
         foreach ($coupons as $coupon) {
-            if (($coupon->status->name ?? null) !== 'Activo') {
-                return "El cupón {$coupon->code} no está activo";
-            }
-
             if ($now->lt($coupon->date_from) || $now->gt($coupon->date_to)) {
                 return "El cupón {$coupon->code} está vencido o aún no está vigente";
             }

@@ -94,7 +94,6 @@ window.location.href = data.init_point;
 Mensajes posibles en `message` (se pueden mostrar tal cual):
 - `El total de la compra no puede ser $0` (total en 0 sin cupón)
 - `Los cupones aplicados no permiten realizar una compra sin cargo`
-- `El cupón XXX no está activo`
 - `El cupón XXX está vencido o aún no está vigente`
 - `El cupón XXX alcanzó el máximo de usos permitidos`
 - `Ya usaste el cupón XXX el máximo de veces permitidas`
