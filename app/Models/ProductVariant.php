@@ -131,7 +131,10 @@ class ProductVariant extends Model
         $fonts = $typographyIds->isEmpty()
             ? collect()
             : TypographyFile::whereIn('typography_id', $typographyIds)
-                ->orderBy('id')
+                // El más nuevo, igual que EtiquetaService para el PDF: si una
+                // tipografía quedó con varios archivos, el último subido es
+                // el que corrigió el admin.
+                ->orderByDesc('id')
                 ->get()
                 ->groupBy('typography_id')
                 ->map(fn($files) => $files->first()->file_path);
