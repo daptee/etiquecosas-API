@@ -25,6 +25,33 @@ class ProductPdfResolverService
         $customIcon,
         $fecha
     ): array {
+        return self::resolveAndGenerateConReporte(
+            $ventaId, $productOrder, $nombreCompleto, $form, $customColor, $customIcon, $fecha
+        )['paths'];
+    }
+
+    /**
+     * Igual que resolveAndGenerate() (mismo comportamiento, mismos logs),
+     * pero además de los paths devuelve lo que antes solo quedaba en el log,
+     * para que el endpoint de "generar PDF" pueda responder con error en vez
+     * de un 200 vacío:
+     *  - paths:             PDFs propios del pedido (lo que devuelve resolveAndGenerate()).
+     *  - acumulables_paths: PDFs del día de diseños acumulables a los que se sumó el pedido.
+     *  - errores:           excepciones atrapadas (no se generó lo que correspondía).
+     *  - avisos:            el producto no tiene nada configurado para generar.
+     *
+     * @return array{paths: array, acumulables_paths: string[], errores: string[], avisos: string[]}
+     */
+    public static function resolveAndGenerateConReporte(
+        int $ventaId,
+        $productOrder,
+        string $nombreCompleto,
+        array $form,
+        $customColor,
+        $customIcon,
+        $fecha
+    ): array {
+        $reporte = ['paths' => [], 'acumulables_paths' => [], 'errores' => [], 'avisos' => []];
         $variant = $productOrder->variant?->variant;
         // $tematicaId (attribute_values.id) es solo para el flujo LEGACY de abajo,
         // no se toca. El diseño nuevo vincula por product_variants.id
@@ -55,7 +82,7 @@ class ProductPdfResolverService
 
         foreach ($accumulatingLinks as $link) {
             try {
-                AccumulatingPdfDesignService::agregarItemAlPdf(
+                $acumPath = AccumulatingPdfDesignService::agregarItemAlPdf(
                     $link->design,
                     $ventaId,
                     $productOrder,
@@ -67,12 +94,16 @@ class ProductPdfResolverService
                     $form['name'] ?? null,
                     $form['lastName'] ?? null
                 );
+                if ($acumPath) {
+                    $reporte['acumulables_paths'][] = $acumPath;
+                }
             } catch (\Throwable $e) {
                 Log::error('Error agregando pedido al diseño acumulable', [
                     'design_id' => $link->design->id,
                     'product_order_id' => $productOrder->id,
                     'error' => $e->getMessage(),
                 ]);
+                $reporte['errores'][] = "Diseño acumulable #{$link->design->id} ({$link->design->name}): {$e->getMessage()}";
             }
         }
 
@@ -96,7 +127,11 @@ class ProductPdfResolverService
                         [$form['lastName'] ?? '']
                     );
                     Log::info("PDF generado desde diseño del editor para {$nombreCompleto}, design ID: {$design->id}");
-                    return $paths;
+                    $reporte['paths'] = $paths;
+                    if (empty($paths)) {
+                        $reporte['errores'][] = "El diseño #{$design->id} ({$design->name}) no generó ningún PDF";
+                    }
+                    return $reporte;
                 }
 
                 $pageRefs = $links->map(fn($link) => ['design' => $link->design, 'page_id' => $link->page_id])->all();
@@ -112,17 +147,35 @@ class ProductPdfResolverService
                     [$form['lastName'] ?? '']
                 );
                 Log::info("PDF generado combinando " . count($pageRefs) . " página(s) de diseños del editor para {$nombreCompleto}");
-                return $paths;
+                $reporte['paths'] = $paths;
+                if (empty($paths)) {
+                    $reporte['errores'][] = 'Los diseños vinculados (' . $links->pluck('product_pdf_design_id')->implode(', ') . ') no generaron ningún PDF';
+                }
+                return $reporte;
             } catch (\Throwable $e) {
                 Log::error("Error generando PDF desde diseño(s) del editor para {$nombreCompleto}", [
                     'error' => $e->getMessage(),
                     'product_order_id' => $productOrder->id,
                 ]);
-                return [];
+                $reporte['errores'][] = 'Error generando PDF desde diseño(s) ' . $links->pluck('product_pdf_design_id')->implode(', ') . ": {$e->getMessage()}";
+                return $reporte;
             }
         }
 
-        return self::resolveLegacy($ventaId, $productOrder, $variant, $tematicaId, $nombreCompleto, $form, $customColor, $customIcon, $fecha);
+        $legacyErrores = [];
+        $reporte['paths'] = self::resolveLegacy($ventaId, $productOrder, $variant, $tematicaId, $nombreCompleto, $form, $customColor, $customIcon, $fecha, $legacyErrores);
+        $reporte['errores'] = array_merge($reporte['errores'], $legacyErrores);
+
+        // Ni diseño del editor (normal ni acumulable) ni product_pdf legacy
+        // que haya generado algo: el producto no tiene nada configurado para
+        // ESTA variante.
+        if (empty($reporte['paths']) && $accumulatingLinks->isEmpty() && empty($legacyErrores)) {
+            $reporte['avisos'][] = 'No hay diseño publicado vinculado a este producto'
+                . ($variantId ? " / variante #{$variantId}" : ' (sin variante)')
+                . ' ni temática legacy que coincida';
+        }
+
+        return $reporte;
     }
 
     /**
@@ -222,7 +275,8 @@ class ProductPdfResolverService
         array $form,
         $customColor,
         $customIcon,
-        $fecha
+        $fecha,
+        array &$errores = []
     ): array {
         $pdfPaths = [];
 
@@ -258,6 +312,7 @@ class ProductPdfResolverService
                             'error' => $e->getMessage(),
                             'product_order_id' => $productOrder->id,
                         ]);
+                        $errores[] = "Error generando PDF legacy, temática #{$tematicaId}: {$e->getMessage()}";
                         return $pdfPaths;
                     }
                 }
@@ -284,6 +339,7 @@ class ProductPdfResolverService
                             'error' => $e->getMessage(),
                             'product_order_id' => $productOrder->id,
                         ]);
+                        $errores[] = "Error generando PDF legacy, temática #{$tematicaId}: {$e->getMessage()}";
                     }
                 }
             }
