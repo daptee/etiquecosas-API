@@ -407,13 +407,17 @@ class EtiquetaService
     {
         self::$lastRenderError = null;
         $outputFiles = [];
-        $fechaCarpeta = $fechaCompra
-            ? Carbon::parse($fechaCompra)->setTimezone('America/Argentina/Buenos_Aires')->format('d-m-Y')
-            : Carbon::now('America/Argentina/Buenos_Aires')->format('d-m-Y');
         // $esPrueba: PDF bajado desde la pantalla de diseños (GET .../preview),
         // no de una venta real — va en una subcarpeta "prueba" del mismo día
         // para no mezclarse con los PDFs de pedidos reales que lee
         // PdfDirectoryService (listado de "pedidos del día").
+        // En una prueba la carpeta es SIEMPRE la de hoy: ahí $fechaCompra es
+        // la fecha simulada del preview (?fecha=, para el campo dinámico
+        // "fecha") y si decidiera la carpeta, la prueba quedaba guardada en
+        // otro día y no aparecía donde se la buscaba.
+        $fechaCarpeta = ($fechaCompra && !$esPrueba)
+            ? Carbon::parse($fechaCompra)->setTimezone('America/Argentina/Buenos_Aires')->format('d-m-Y')
+            : Carbon::now('America/Argentina/Buenos_Aires')->format('d-m-Y');
         $dirPath = storage_path("app/pdf/planchas/{$fechaCarpeta}" . ($esPrueba ? '/prueba' : ''));
         if (!is_dir($dirPath)) mkdir($dirPath, 0755, true);
 
