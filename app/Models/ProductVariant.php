@@ -119,8 +119,10 @@ class ProductVariant extends Model
      * Para atributos de tipo "icon" o "typography", el metadata del valor trae
      * {"value": <id>} que apunta a personalization_icons o typographies;
      * devuelve el path del icono o del archivo de la fuente.
+     * Público porque EtiquetaService lo usa también para los valores que el
+     * cliente eligió en atributos "Todos" (SaleProduct::selected_attributes).
      */
-    private static function formatAttributeValues($attributesValues): array
+    public static function formatAttributeValues($attributesValues): array
     {
         $iconIds = self::metadataIdsForType($attributesValues, 'icon');
         $icons = $iconIds->isEmpty()

@@ -2,10 +2,12 @@
 
 namespace App\Services;
 
+use App\Models\AttributeValue;
 use App\Models\LabelShape;
 use App\Models\PdfTheme;
 use App\Models\PersonalizationIcon;
 use App\Models\ProductPdfDesign;
+use App\Models\ProductVariant;
 use App\Models\Typography;
 use Barryvdh\DomPDF\Facade\Pdf;
 use Carbon\Carbon;
@@ -773,7 +775,8 @@ class EtiquetaService
         // de llegar al "?->" (Laravel lo escala a ErrorException = 500). El
         // "??" sí lo suprime, por eso la variante se lee así primero.
         $variantModel = $productOrder->variant ?? null;
-        $variantAttributesValues = collect($variantModel?->toArray()['variant']['attributesvalues'] ?? []);
+        $variantAttributesValues = collect($variantModel?->toArray()['variant']['attributesvalues'] ?? [])
+            ->concat(self::valoresElegidosEnAtributosTodos($productOrder));
         $attributeIcons = $variantAttributesValues
             ->filter(fn($av) => !empty($av['icon']) && !empty($av['attribute']['id']))
             ->keyBy(fn($av) => $av['attribute']['id'])
@@ -811,6 +814,41 @@ class EtiquetaService
             'attributeIcons' => $attributeIcons,
             'attributeFonts' => $attributeFonts,
         ];
+    }
+
+    /**
+     * Valores que el cliente eligió en los atributos "Todos" (comodín) de la
+     * variante (sales_products.selected_attributes), con el mismo formato que
+     * ProductVariant::toArray()['variant']['attributesvalues'] (incluye
+     * "font"/"icon" resueltos). Sin esto, una variante con "Tipografía: Todos"
+     * generaba el PDF con la fuente por defecto en vez de la que eligió el
+     * cliente: solo se miraban los valores fijos de la variante.
+     */
+    private static function valoresElegidosEnAtributosTodos($productOrder): array
+    {
+        $variantData = ($productOrder->variant ?? null)?->variant ?? [];
+        $wildcardAttributeIds = collect($variantData['available_attributes'] ?? [])
+            ->pluck('attribute_id')
+            ->filter()
+            ->map(fn($id) => (int) $id);
+        $selections = collect($productOrder->selected_attributes ?? []);
+
+        if ($wildcardAttributeIds->isEmpty() || $selections->isEmpty()) {
+            return [];
+        }
+
+        $valueIds = $selections
+            ->filter(fn($s) => $wildcardAttributeIds->contains((int) ($s['attribute_id'] ?? 0)))
+            ->pluck('attribute_value_id')
+            ->filter();
+
+        if ($valueIds->isEmpty()) {
+            return [];
+        }
+
+        return ProductVariant::formatAttributeValues(
+            AttributeValue::whereIn('id', $valueIds)->with('attribute')->get()
+        );
     }
 
     /**
