@@ -115,11 +115,11 @@ Elementos típicos de esta celda:
 - Un texto con `value_mode: "dynamic"`, `dynamic_field: "nombre_apellido"` — ahí va el nombre del pedido.
 - Opcionalmente, un ícono con `editable_by_customer: true`, `editable_field: "icon"` — el que el cliente haya elegido al comprar.
 - Opcionalmente, un color con `editable_by_customer: true`, `editable_field: "color"` (en el texto, el fondo o el borde) — el color que el cliente haya elegido al comprar (personalización libre, `customization_data`) — SÍ se aplica (ver `agregarItemAlPdf()`). Esto es distinto de un color atado a un ATRIBUTO de variante de catálogo (`value_mode: "dynamic"` con `dynamic_attribute_id`), que no se soporta — ver limitaciones.
+- Un texto con tipografía atada a un ATRIBUTO de la variante (`dynamic_attribute_id`, ej. "Tipografía") — SÍ se aplica: cada ítem del día guarda la fuente de su variante (`fuentes_atributo`), así en la misma hoja pueden convivir pedidos con fuentes distintas. Ítems agregados antes de este cambio no la tienen: hay que reprocesar esa venta para que se regenere con la fuente correcta.
 - `layout_groups` (el anclaje relativo ícono+texto) para que queden bien alineados sin importar el largo del nombre — SÍ se aplica (`EtiquetaService::resolverCeldaAcumulada()`).
 
 **Lo que este modo NO soporta todavía dentro de la celda** (no hacía falta para reemplazar lo que hace bandas hoy, se puede sumar después si se necesita):
 - Un color o ícono atado a un ATRIBUTO de variante de catálogo (`dynamic_attribute_id`) — se imprime el color/ícono de respaldo del diseño, no el de la variante elegida.
-- Una tipografía "De la compra" (`font_value_mode: "dynamic"`) — se usa la tipografía fija del diseño.
 - Apellido o fecha/número de pedido como campos dinámicos del nombre (`dynamic_field`) — esos datos son de un pedido puntual y no tienen sentido en un PDF que mezcla pedidos de ventas distintas. Solo `nombre_apellido` (el nombre completo del campo del formulario) está disponible ahí.
 
 ### 2.1. Un mismo diseño con varias etiquetas (mismo PDF del día)

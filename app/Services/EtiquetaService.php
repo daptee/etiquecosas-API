@@ -774,9 +774,8 @@ class EtiquetaService
         // absoluto, y leer una propiedad inexistente ya tira el warning antes
         // de llegar al "?->" (Laravel lo escala a ErrorException = 500). El
         // "??" sí lo suprime, por eso la variante se lee así primero.
+        $variantAttributesValues = self::valoresDeAtributosDelPedido($productOrder);
         $variantModel = $productOrder->variant ?? null;
-        $variantAttributesValues = collect($variantModel?->toArray()['variant']['attributesvalues'] ?? [])
-            ->concat(self::valoresElegidosEnAtributosTodos($productOrder));
         $attributeIcons = $variantAttributesValues
             ->filter(fn($av) => !empty($av['icon']) && !empty($av['attribute']['id']))
             ->keyBy(fn($av) => $av['attribute']['id'])
@@ -787,10 +786,7 @@ class EtiquetaService
         // fuente en el valor elegido de la variante (ProductVariant::toArray()
         // resuelve "font" igual que resuelve "icon"). Un elemento de texto con
         // dynamic_attribute_id usa ESE archivo en vez de font_id.
-        $attributeFonts = $variantAttributesValues
-            ->filter(fn($av) => !empty($av['font']) && !empty($av['attribute']['id']))
-            ->keyBy(fn($av) => $av['attribute']['id'])
-            ->map(fn($av) => $av['font']);
+        $attributeFonts = self::fuentesPorAtributo($productOrder, $variantAttributesValues);
 
         // TEMPORAL — sacar cuando se confirme el fix de íconos por atributo.
         $debugAttributeIcons = [
@@ -814,6 +810,33 @@ class EtiquetaService
             'attributeIcons' => $attributeIcons,
             'attributeFonts' => $attributeFonts,
         ];
+    }
+
+    /**
+     * Valores de atributo de la línea de venta, con "font"/"icon" resueltos:
+     * los fijos de la variante + los elegidos en atributos "Todos".
+     */
+    private static function valoresDeAtributosDelPedido($productOrder)
+    {
+        $variantModel = $productOrder->variant ?? null;
+
+        return collect($variantModel?->toArray()['variant']['attributesvalues'] ?? [])
+            ->concat(self::valoresElegidosEnAtributosTodos($productOrder));
+    }
+
+    /**
+     * Archivo de fuente por id de ATRIBUTO tipo "typography" (ej. "Tipografía")
+     * del pedido: [attribute_id => 'fonts/typographies/..']. Lo usan los
+     * elementos de texto con dynamic_attribute_id, tanto en diseños normales
+     * como en los acumulables (AccumulatingPdfDesignService lo guarda en cada
+     * ítem del día, porque ahí no hay $productOrder al regenerar el PDF).
+     */
+    public static function fuentesPorAtributo($productOrder, $valores = null)
+    {
+        return ($valores ?? self::valoresDeAtributosDelPedido($productOrder))
+            ->filter(fn($av) => !empty($av['font']) && !empty($av['attribute']['id']))
+            ->keyBy(fn($av) => $av['attribute']['id'])
+            ->map(fn($av) => $av['font']);
     }
 
     /**
@@ -1459,7 +1482,11 @@ class EtiquetaService
                 // trae la ruta del archivo) — se genera un nombre sintético,
                 // solo se usa internamente para asociar el @font-face con el
                 // texto, no tiene que matchear ningún catálogo.
-                $el['resolved_font_family'] = 'attr-font-' . $dynamicFontAttributeId;
+                // El hash del archivo va en el nombre: en un PDF acumulable
+                // conviven pedidos con DISTINTA fuente para el mismo atributo
+                // (ej. Oswald y Sugar), y con un solo nombre "attr-font-17"
+                // dompdf usaba la misma @font-face para todos.
+                $el['resolved_font_family'] = 'attr-font-' . $dynamicFontAttributeId . '-' . substr(md5($attributeFont), 0, 8);
                 $el['resolved_font_files'] = [public_path($attributeFont)];
             } elseif (!empty($el['font_id'])) {
                 // Re-subir el archivo de una tipografía (TypographyController::
@@ -1589,10 +1616,11 @@ class EtiquetaService
      * AccumulatingPdfDesignService::armarPagina() les sume el offset de
      * columna/fila y renombre los ids.
      */
-    public static function resolverCeldaAcumulada(array $cellPage, string $nombre, ?string $customIcon = null, $customColor = null, ?string $firstName = null, ?string $lastName = null): array
+    public static function resolverCeldaAcumulada(array $cellPage, string $nombre, ?string $customIcon = null, $customColor = null, ?string $firstName = null, ?string $lastName = null, array $attributeFonts = []): array
     {
+        $attributeFonts = collect($attributeFonts);
         $elements = array_map(
-            fn($el) => self::resolverElementoDesign($el, $nombre, $firstName, $lastName, $customColor, $customIcon),
+            fn($el) => self::resolverElementoDesign($el, $nombre, $firstName, $lastName, $customColor, $customIcon, null, $attributeFonts),
             $cellPage['elements'] ?? []
         );
 
