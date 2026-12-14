@@ -1900,6 +1900,13 @@ class SaleController extends Controller
             $sale = Sale::with('products.product', 'products.variant')->findOrFail($id);
 
             $pdfPaths = [];
+            $acumulablesPaths = [];
+            // Lo que antes solo quedaba en el log (cada servicio atrapa sus
+            // propias excepciones): sin esto el endpoint respondía 200 aunque
+            // no se hubiera generado ningún PDF.
+            $errores = [];
+            $avisos = [];
+            $generoExtras = false; // sellos/bandas/cintas: no devuelven path, van al PDF del día
             EtiquetaService::$debugIconLog = []; // TEMPORAL — ver nota en EtiquetaService
 
             // Bucketear por la fecha en que la venta fue aprobada (no por la fecha en
@@ -1929,6 +1936,11 @@ class SaleController extends Controller
                     $customIcon = '';
                 }
 
+                $lineaLabel = "Producto #{$productOrder->product_id}"
+                    . ($productOrder->product?->name ? " ({$productOrder->product->name})" : '')
+                    . ($productOrder->variant_id ? ", variante #{$productOrder->variant_id}" : '')
+                    . " [línea #{$productOrder->id}]";
+
                 // === SELLOS PERSONALIZADOS (Producto 481) ===
                 if (SelloService::esProductoSello($productOrder->product_id)) {
                     try {
@@ -1941,11 +1953,13 @@ class SaleController extends Controller
                             $fechaAprobacion
                         );
                         Log::info("Sello agregado para {$nombreCompleto}");
+                        $generoExtras = true;
                     } catch (\Throwable $e) {
                         Log::error("Error agregando sello", [
                             'error' => $e->getMessage(),
                             'product_order_id' => $productOrder->id,
                         ]);
+                        $errores[] = "{$lineaLabel}: error agregando sello: {$e->getMessage()}";
                     }
                 }
 
@@ -1961,11 +1975,13 @@ class SaleController extends Controller
                             $fechaAprobacion
                         );
                         Log::info("Banda agregada para {$nombreCompleto}");
+                        $generoExtras = true;
                     } catch (\Throwable $e) {
                         Log::error("Error agregando banda", [
                             'error' => $e->getMessage(),
                             'product_order_id' => $productOrder->id,
                         ]);
+                        $errores[] = "{$lineaLabel}: error agregando banda: {$e->getMessage()}";
                     }
                 }
 
@@ -1981,11 +1997,13 @@ class SaleController extends Controller
                             $fechaAprobacion
                         );
                         Log::info("Etiqueta de cinta para coser agregada para {$nombreCompleto}");
+                        $generoExtras = true;
                     } catch (\Throwable $e) {
                         Log::error("Error agregando etiqueta de cinta para coser", [
                             'error' => $e->getMessage(),
                             'product_order_id' => $productOrder->id,
                         ]);
+                        $errores[] = "{$lineaLabel}: error agregando etiqueta de cinta para coser: {$e->getMessage()}";
                     }
                 }
 
@@ -2001,15 +2019,17 @@ class SaleController extends Controller
                             $fechaAprobacion
                         );
                         Log::info("Etiqueta de cinta para planchar agregada para {$nombreCompleto}");
+                        $generoExtras = true;
                     } catch (\Throwable $e) {
                         Log::error("Error agregando etiqueta de cinta para planchar", [
                             'error' => $e->getMessage(),
                             'product_order_id' => $productOrder->id,
                         ]);
+                        $errores[] = "{$lineaLabel}: error agregando etiqueta de cinta para planchar: {$e->getMessage()}";
                     }
                 }
 
-                $paths = ProductPdfResolverService::resolveAndGenerate(
+                $reporte = ProductPdfResolverService::resolveAndGenerateConReporte(
                     $sale->id,
                     $productOrder,
                     $nombreCompleto,
@@ -2018,18 +2038,61 @@ class SaleController extends Controller
                     $customIcon,
                     $fechaAprobacion
                 );
-                $pdfPaths = array_merge($pdfPaths, $paths);
+                $pdfPaths = array_merge($pdfPaths, $reporte['paths']);
+                $acumulablesPaths = array_merge($acumulablesPaths, $reporte['acumulables_paths']);
+                foreach ($reporte['errores'] as $err) {
+                    $errores[] = "{$lineaLabel}: {$err}";
+                }
+                // Productos de sello/banda/cinta no necesitan diseño propio:
+                // no es un aviso que no tengan.
+                $esExtra = SelloService::esProductoSello($productOrder->product_id)
+                    || BandaService::esProductoBanda($productOrder->product_id)
+                    || CintaCoserService::esProductoCoser($productOrder->product_id)
+                    || CintaPlancharService::esProductoPlanchar($productOrder->product_id);
+                if (!$esExtra) {
+                    foreach ($reporte['avisos'] as $aviso) {
+                        $avisos[] = "{$lineaLabel}: {$aviso}";
+                    }
+                }
+            }
+
+            $acumulablesPaths = array_values(array_unique($acumulablesPaths));
+            $metaData = [
+                'pdf_paths' => $pdfPaths,
+                'acumulables_paths' => $acumulablesPaths,
+                'errores' => $errores,
+                'avisos' => $avisos,
+                'debug_icon_fix' => EtiquetaService::$debugIconLog,
+            ];
+
+            if (!empty($errores)) {
+                Log::error("Generar PDF venta #{$sale->id}: hubo errores", ['errores' => $errores]);
+                return $this->error(
+                    'No se pudieron generar todos los PDFs de la venta: ' . implode(' | ', $errores),
+                    500,
+                    $metaData
+                );
+            }
+
+            if (empty($pdfPaths) && empty($acumulablesPaths) && !$generoExtras) {
+                Log::warning("Generar PDF venta #{$sale->id}: no se generó ningún PDF", ['avisos' => $avisos]);
+                return $this->error(
+                    'No se generó ningún PDF para la venta'
+                        . ($avisos ? ': ' . implode(' | ', $avisos) : ''),
+                    422,
+                    $metaData
+                );
             }
 
             return $this->success(
                 $sale->load('products.product', 'products.variant'),
                 'PDF generado correctamente [DEBUG-ICON-FIX-2026-09-29]',
-                ['pdf_paths' => $pdfPaths, 'debug_icon_fix' => EtiquetaService::$debugIconLog]
+                $metaData
             );
 
         } catch (\Throwable $th) {
-            Log::error('Error al generar PDF: ' . $th->getMessage());
-            return $this->error('Error al generar PDF', 500);
+            Log::error('Error al generar PDF: ' . $th->getMessage(), ['sale_id' => $id, 'exception' => $th]);
+            return $this->error('Error al generar PDF: ' . $th->getMessage(), 500);
         }
     }
 

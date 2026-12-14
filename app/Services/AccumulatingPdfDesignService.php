@@ -71,8 +71,10 @@ class AccumulatingPdfDesignService
 
     /**
      * Suma (o reemplaza, si ya existía) el pedido de este productOrder al PDF
-     * consolidado del día de $design, y lo regenera. No hace nada si el
-     * diseño no está en modo acumulable.
+     * consolidado del día de $design, y lo regenera. No hace nada (null) si el
+     * diseño no está en modo acumulable. Devuelve la ruta del PDF del día;
+     * lanza RuntimeException si no se pudo generar (antes se salteaba en
+     * silencio y el endpoint de "generar PDF" respondía 200 sin PDF).
      */
     public static function agregarItemAlPdf(
         ProductPdfDesign $design,
@@ -85,9 +87,9 @@ class AccumulatingPdfDesignService
         ?string $labelElementId = null,
         ?string $firstName = null,
         ?string $lastName = null
-    ): void {
+    ): ?string {
         if (!$design->esAcumulable()) {
-            return;
+            return null;
         }
 
         $nombre = trim($productOrder->comment ?? $nombreCompleto);
@@ -96,7 +98,7 @@ class AccumulatingPdfDesignService
                 'design_id' => $design->id,
                 'product_order_id' => $productOrder->id,
             ]);
-            return;
+            throw new \RuntimeException("El pedido no tiene nombre (ni comentario ni nombre/apellido en el formulario) para el diseño acumulable #{$design->id}");
         }
 
         $fecha = self::fechaCarpeta($fechaCompra);
@@ -167,7 +169,16 @@ class AccumulatingPdfDesignService
         }
 
         self::guardarItemsDelDia($design->id, $fecha, $items);
-        self::generarPdfConsolidado($design, $fecha, $items);
+        $etiquetasSinCelda = self::generarPdfConsolidado($design, $fecha, $items);
+
+        $pdfPath = self::archivoPdf($design->id, $fecha);
+        if (in_array($labelElementId ?? '', $etiquetasSinCelda, true) || !file_exists($pdfPath)) {
+            throw new \RuntimeException(
+                "No se generó el PDF del diseño acumulable #{$design->id} ({$fecha}): no se encontró la etiqueta (elemento background) "
+                . ($labelElementId ? "'{$labelElementId}' " : '')
+                . 'en la página del diseño'
+            );
+        }
 
         Log::info('Ítem agregado al PDF acumulable del diseño', [
             'design_id' => $design->id,
@@ -175,6 +186,8 @@ class AccumulatingPdfDesignService
             'nombre' => $nombre,
             'total_items_hoy' => count($items),
         ]);
+
+        return $pdfPath;
     }
 
     /** Saca del consolidado del día todos los ítems de esta venta (ej. venta cancelada) y regenera. */
@@ -363,8 +376,13 @@ class AccumulatingPdfDesignService
      * páginas resultantes (de cualquier etiqueta) se concatenan en el MISMO
      * PDF del día.
      */
-    private static function generarPdfConsolidado(ProductPdfDesign $design, string $fecha, array $items): void
+    /**
+     * @return string[] label_element_id ('' = la etiqueta por defecto) de los
+     *                  ítems que NO entraron al PDF porque no se encontró su celda.
+     */
+    private static function generarPdfConsolidado(ProductPdfDesign $design, string $fecha, array $items): array
     {
+        $etiquetasSinCelda = [];
         $gap = (float) ($design->accumulation_gap_cm ?? 0.3);
         $hasGroups = !empty($design->accumulation_group_attribute);
         $headerH = $hasGroups ? self::HEADER_HEIGHT_CM : 0.0;
@@ -392,6 +410,7 @@ class AccumulatingPdfDesignService
                     'design_id' => $design->id,
                     'label_element_id' => $labelElementId,
                 ]);
+                $etiquetasSinCelda[] = (string) $labelElementId;
                 continue;
             }
 
@@ -447,7 +466,7 @@ class AccumulatingPdfDesignService
         }
 
         if (!$pages) {
-            return;
+            return $etiquetasSinCelda;
         }
 
         self::renderizarPaginas($pages, self::archivoPdf($design->id, $fecha));
@@ -459,6 +478,8 @@ class AccumulatingPdfDesignService
             'total_items' => count($items),
             'total_paginas' => count($pages),
         ]);
+
+        return $etiquetasSinCelda;
     }
 
     /**
