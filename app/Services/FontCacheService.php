@@ -128,7 +128,9 @@ class FontCacheService
         // Tipografías del catálogo (subidas desde el admin). Van primero: si
         // alguna se llama igual que una fuente fija (ej. "oswald"), la fija
         // —la que usan las vistas Blade— se registra después y prevalece.
-        $typographies = Typography::with('files')->get();
+        // Archivos en orden de subida: si quedan dos para el mismo estilo, el
+        // más nuevo se registra último y es el que queda en el caché.
+        $typographies = Typography::with(['files' => fn($q) => $q->orderBy('id')])->get();
         foreach ($typographies as $typography) {
             foreach ($typography->files as $file) {
                 $name = mb_strtolower($file->file_name ?? '');

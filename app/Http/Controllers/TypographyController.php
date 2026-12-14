@@ -137,7 +137,7 @@ class TypographyController extends Controller
         ]);
 
         if ($request->hasFile('files')) {
-            $this->storeFiles($typography, $request->file('files'));
+            $this->replaceFiles($typography, $request->file('files'));
         }
 
         $typography->load(['files', 'generalStatus']);
@@ -166,7 +166,7 @@ class TypographyController extends Controller
     }
 
     /**
-     * Sube uno o más archivos de fuente a una tipografía existente.
+     * Reemplaza los archivos de fuente de una tipografía existente.
      * Multipart: files[] (array de archivos)
      */
     public function uploadFiles(Request $request, $id)
@@ -190,7 +190,7 @@ class TypographyController extends Controller
             }
         }
 
-        $this->storeFiles($typography, $request->file('files'));
+        $this->replaceFiles($typography, $request->file('files'));
 
         $typography->load(['files', 'generalStatus']);
         $this->logAudit(Auth::user(), 'Upload Typography Files', ['id' => $id], $typography);
@@ -235,12 +235,38 @@ class TypographyController extends Controller
         }
     }
 
+    /**
+     * Subir archivos a una tipografía que ya tiene REEMPLAZA los anteriores.
+     * Antes se agregaban filas nuevas en typography_files y quedaban 2+
+     * archivos para la misma fuente: la web (ProductVariant) tomaba el más
+     * viejo y el PDF (EtiquetaService) el más nuevo, así que corregir una
+     * fuente desde el admin no tenía efecto en la web (caso "Oswald sellos").
+     * Los archivos nuevos se guardan primero y recién después se borran los
+     * viejos, para no dejar la tipografía sin archivo si falla la subida.
+     */
+    private function replaceFiles(Typography $typography, array $files): void
+    {
+        $oldFiles = $typography->files()->get();
+
+        $this->storeFiles($typography, $files);
+
+        foreach ($oldFiles as $file) {
+            $this->deleteFileFromDisk($file);
+            $file->delete();
+        }
+    }
+
     private function deleteAllFiles(Typography $typography): void
     {
         foreach ($typography->files as $file) {
-            if (Storage::disk('public_uploads')->exists($file->file_path)) {
-                Storage::disk('public_uploads')->delete($file->file_path);
-            }
+            $this->deleteFileFromDisk($file);
+        }
+    }
+
+    private function deleteFileFromDisk(TypographyFile $file): void
+    {
+        if (Storage::disk('public_uploads')->exists($file->file_path)) {
+            Storage::disk('public_uploads')->delete($file->file_path);
         }
     }
 }
