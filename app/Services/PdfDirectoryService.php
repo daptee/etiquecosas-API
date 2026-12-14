@@ -69,15 +69,28 @@ class PdfDirectoryService
                 $pdfFiles = self::filtrarPdfsPorUsuario($pdfFiles, $userId);
             }
 
-            // Filtro por nombre de PDF: solo carpetas con al menos una coincidencia
-            if ($search !== null && $search !== '') {
-                $pdfFiles = array_filter($pdfFiles, function ($file) use ($search) {
-                    return self::nombreCoincide($file->getFilename(), $search);
+            // PDFs de la subcarpeta "prueba" (previews de la pantalla de
+            // diseños, ver getPdfsDeUnaFecha()). File::files() no es
+            // recursivo: sin esto, un día con SOLO pruebas (ninguna venta
+            // real, lo normal en dev) no aparecía en el listado.
+            $pdfPruebaFiles = [];
+            if (is_dir("{$carpeta}/prueba")) {
+                $pdfPruebaFiles = array_filter(File::files("{$carpeta}/prueba"), function ($file) {
+                    return $file->getExtension() === 'pdf';
                 });
             }
 
+            // Filtro por nombre de PDF: solo carpetas con al menos una coincidencia
+            if ($search !== null && $search !== '') {
+                $filtroNombre = function ($file) use ($search) {
+                    return self::nombreCoincide($file->getFilename(), $search);
+                };
+                $pdfFiles = array_filter($pdfFiles, $filtroNombre);
+                $pdfPruebaFiles = array_filter($pdfPruebaFiles, $filtroNombre);
+            }
+
             // Si después del filtro no hay PDFs, no incluir la carpeta
-            if (empty($pdfFiles)) {
+            if (empty($pdfFiles) && empty($pdfPruebaFiles)) {
                 continue;
             }
 
@@ -85,6 +98,7 @@ class PdfDirectoryService
                 'fecha' => $nombreCarpeta,
                 'fecha_ordenable' => $fecha->format('Y-m-d'),
                 'total_pdfs' => count($pdfFiles),
+                'total_pdfs_prueba' => count($pdfPruebaFiles),
                 'ruta' => $carpeta
             ];
         }
