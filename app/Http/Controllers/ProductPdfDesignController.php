@@ -1579,6 +1579,17 @@ class ProductPdfDesignController extends Controller
             'product_id' => $idProductoPreview,
             'product' => (object)['name' => $design->name],
             'variant' => $variantId ? ProductVariant::find($variantId) : null,
+            // ?selectedAttributes=17:552,24:588 — valores elegidos para los
+            // atributos "Todos" de la variante, como sales_products.
+            // selected_attributes de una venta real. Sin esto, un ícono/
+            // color/tipografía "De la compra" atado a un atributo "Todos"
+            // salía con el respaldo en la vista previa.
+            'selected_attributes' => collect(explode(',', (string) $request->query('selectedAttributes', '')))
+                ->map(fn($par) => array_map('trim', explode(':', $par)))
+                ->filter(fn($par) => count($par) === 2 && ctype_digit($par[0]) && ctype_digit($par[1]))
+                ->map(fn($par) => ['attribute_id' => (int) $par[0], 'attribute_value_id' => (int) $par[1]])
+                ->values()
+                ->all(),
         ];
 
         // ?format=layout: mismo cálculo que el PDF, pero devuelve las

@@ -307,7 +307,11 @@ class PdfDesignSanitizer
             'mode' => in_array($mode, ['hex', 'cmyk'], true) ? $mode : 'hex',
             'value' => isset($color['value']) ? strip_tags((string) $color['value']) : null,
             // Sin esto el editor reabría el color como "Fijo".
-            'value_mode' => ($color['value_mode'] ?? null) === 'dynamic' ? 'dynamic' : 'fixed',
+            // Sin value_mode (diseños viejos), un color con editable_by_customer
+            // ya era "De la compra".
+            'value_mode' => ($color['value_mode'] ?? null) === 'dynamic'
+                || (!isset($color['value_mode']) && ($color['editable_by_customer'] ?? false) === true)
+                ? 'dynamic' : 'fixed',
             'dynamic_attribute_id' => is_numeric($color['dynamic_attribute_id'] ?? null) ? (int) $color['dynamic_attribute_id'] : null,
             'editable_by_customer' => ($color['editable_by_customer'] ?? false) === true,
             'theme_id' => is_numeric($color['theme_id'] ?? null) ? (int) $color['theme_id'] : null,

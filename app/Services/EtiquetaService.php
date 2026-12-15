@@ -778,10 +778,7 @@ class EtiquetaService
         // "??" sí lo suprime, por eso la variante se lee así primero.
         $variantAttributesValues = self::valoresDeAtributosDelPedido($productOrder);
         $variantModel = $productOrder->variant ?? null;
-        $attributeIcons = $variantAttributesValues
-            ->filter(fn($av) => !empty($av['icon']) && !empty($av['attribute']['id']))
-            ->keyBy(fn($av) => $av['attribute']['id'])
-            ->map(fn($av) => $av['icon']);
+        $attributeIcons = self::iconosPorAtributo($productOrder, $variantAttributesValues);
 
         // Mismo mecanismo que $attributeIcons pero para tipografía: atributos
         // tipo "typography" (ej. "Tipografía") ya traen su propio archivo de
@@ -828,6 +825,15 @@ class EtiquetaService
 
         return collect($variantModel?->toArray()['variant']['attributesvalues'] ?? [])
             ->concat(self::valoresElegidosEnAtributosTodos($productOrder));
+    }
+
+    /** Ícono por id de ATRIBUTO tipo "icon" del pedido: [attribute_id => 'icons/...']. */
+    public static function iconosPorAtributo($productOrder, $valores = null)
+    {
+        return ($valores ?? self::valoresDeAtributosDelPedido($productOrder))
+            ->filter(fn($av) => !empty($av['icon']) && !empty($av['attribute']['id']))
+            ->keyBy(fn($av) => $av['attribute']['id'])
+            ->map(fn($av) => $av['icon']);
     }
 
     /**
@@ -902,22 +908,36 @@ class EtiquetaService
     }
 
     /**
-     * Color "De la compra": si el color está atado a un atributo
-     * (value_mode "dynamic", o dynamic_attribute_id en diseños guardados
-     * antes de que el sanitizer conservara value_mode — en modo "Fijo" el
-     * front lo manda en null) y el pedido trae ese atributo, se pisa con su
-     * hex. Si no, queda el respaldo mode/value tal cual.
+     * Color "De la compra" de UN objeto color (color, border.color,
+     * fill.color, text_stroke.color). El editor lo marca en el propio color:
+     * value_mode "dynamic" + editable_by_customer true (el sanitizer
+     * descartaba value_mode, así que en diseños viejos solo queda
+     * editable_by_customer; en "Fijo" el front manda los dos en false/null).
+     *
+     * - Atado a un atributo (dynamic_attribute_id) que trae el pedido: el
+     *   hex de ese atributo.
+     * - Si no (sin atributo — el producto no tiene atributos de color, ej.
+     *   "Etiquetas combinadas" — o el pedido no lo trae): el color que eligió
+     *   el cliente en la personalización (customization_data.color), igual
+     *   que el formato viejo `editable_field: "color"` del elemento.
+     * - Sin ninguno de los dos: el respaldo mode/value tal cual.
      */
-    private static function aplicarColorDeAtributo($color, $attributeColors)
+    private static function aplicarColorDeLaCompra($color, $attributeColors, ?string $customColorValue)
     {
-        if (!is_array($color) || !$attributeColors || $attributeColors->isEmpty()) {
+        if (!is_array($color)) {
             return $color;
         }
 
         $attributeId = $color['dynamic_attribute_id'] ?? null;
         $dinamico = ($color['value_mode'] ?? null) === 'dynamic'
+            || ($color['editable_by_customer'] ?? false) === true
             || (!isset($color['value_mode']) && $attributeId);
-        $hex = $dinamico && $attributeId ? $attributeColors->get((int) $attributeId) : null;
+        if (!$dinamico) {
+            return $color;
+        }
+
+        $hex = ($attributeId && $attributeColors ? $attributeColors->get((int) $attributeId) : null)
+            ?: $customColorValue;
         if (!$hex) {
             return $color;
         }
@@ -1428,18 +1448,18 @@ class EtiquetaService
     {
         $type = $el['type'] ?? null;
 
-        // Colores "De la compra" (atados a un atributo de la variante), antes
-        // que la temática y que el color de personalización del cliente.
-        if ($attributeColors) {
-            foreach (['color', 'border.color', 'fill.color', 'text_stroke.color'] as $ruta) {
-                [$a, $b] = array_pad(explode('.', $ruta), 2, null);
-                if ($b === null) {
-                    if (isset($el[$a])) {
-                        $el[$a] = self::aplicarColorDeAtributo($el[$a], $attributeColors);
-                    }
-                } elseif (isset($el[$a][$b])) {
-                    $el[$a][$b] = self::aplicarColorDeAtributo($el[$a][$b], $attributeColors);
+        // Colores "De la compra" (atributo de la variante o color de la
+        // personalización), antes que la temática.
+        $customColorHex = is_array($customColor) ? ($customColor[0] ?? null) : $customColor;
+        $customColorHex = is_string($customColorHex) && $customColorHex !== '' ? $customColorHex : null;
+        foreach (['color', 'border.color', 'fill.color', 'text_stroke.color'] as $ruta) {
+            [$a, $b] = array_pad(explode('.', $ruta), 2, null);
+            if ($b === null) {
+                if (isset($el[$a])) {
+                    $el[$a] = self::aplicarColorDeLaCompra($el[$a], $attributeColors, $customColorHex);
                 }
+            } elseif (isset($el[$a][$b])) {
+                $el[$a][$b] = self::aplicarColorDeLaCompra($el[$a][$b], $attributeColors, $customColorHex);
             }
         }
         $editable = ($el['editable_by_customer'] ?? false) === true;
@@ -1723,12 +1743,13 @@ class EtiquetaService
      * AccumulatingPdfDesignService::armarPagina() les sume el offset de
      * columna/fila y renombre los ids.
      */
-    public static function resolverCeldaAcumulada(array $cellPage, string $nombre, ?string $customIcon = null, $customColor = null, ?string $firstName = null, ?string $lastName = null, array $attributeFonts = [], array $attributeColors = []): array
+    public static function resolverCeldaAcumulada(array $cellPage, string $nombre, ?string $customIcon = null, $customColor = null, ?string $firstName = null, ?string $lastName = null, array $attributeFonts = [], array $attributeColors = [], array $attributeIcons = []): array
     {
         $attributeFonts = collect($attributeFonts);
         $attributeColors = collect($attributeColors);
+        $attributeIcons = collect($attributeIcons);
         $elements = array_map(
-            fn($el) => self::resolverElementoDesign($el, $nombre, $firstName, $lastName, $customColor, $customIcon, null, $attributeFonts, null, null, null, $attributeColors),
+            fn($el) => self::resolverElementoDesign($el, $nombre, $firstName, $lastName, $customColor, $customIcon, $attributeIcons, $attributeFonts, null, null, null, $attributeColors),
             $cellPage['elements'] ?? []
         );
 
