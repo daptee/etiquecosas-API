@@ -138,6 +138,8 @@ class AccumulatingPdfDesignService
             // el ítem porque el PDF del día se regenera desde el JSON, sin el
             // pedido en vivo — sin esto la celda salía con el font_id fijo.
             'fuentes_atributo' => EtiquetaService::fuentesPorAtributo($productOrder)->all(),
+            // Ídem para los colores "De la compra" (color atado a un atributo).
+            'colores_atributo' => EtiquetaService::coloresPorAtributo($productOrder)->all(),
         ];
 
         // Productos "de a varios" (ej. pack de 2 bandas, cada una su propio
@@ -757,7 +759,7 @@ class AccumulatingPdfDesignService
             $primerNombre = isset($item['first_name']) ? mb_strtoupper($item['first_name'], 'UTF-8') : null;
             $apellido = isset($item['last_name']) ? mb_strtoupper($item['last_name'], 'UTF-8') : null;
 
-            $elementosCelda = EtiquetaService::resolverCeldaAcumulada($cellPage, $nombre, $item['icono'] ?? null, $item['color'] ?? null, $primerNombre, $apellido, $item['fuentes_atributo'] ?? []);
+            $elementosCelda = EtiquetaService::resolverCeldaAcumulada($cellPage, $nombre, $item['icono'] ?? null, $item['color'] ?? null, $primerNombre, $apellido, $item['fuentes_atributo'] ?? [], $item['colores_atributo'] ?? []);
             foreach ($elementosCelda as $elIdx => $resuelto) {
                 $resuelto['id'] = ($resuelto['id'] ?? 'el') . "-item{$i}-{$elIdx}";
                 $resuelto['x_cm'] = (float) ($resuelto['x_cm'] ?? 0) - $originX + $offsetX;

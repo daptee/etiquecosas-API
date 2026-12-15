@@ -135,8 +135,9 @@ El elemento sale **sin fondo** (antes quedaba una imagen rota) y se registra un 
    imagen, sí.
 2. **Formas `custom` con `background_image` viejo:** antes la imagen se ignoraba (el editor no dejaba
    elegirla, pero podía haber quedado guardada al cambiar de forma). Ahora se dibuja.
-3. **`fill.color.dynamic_attribute_id` se guarda pero todavía no cambia el color en el PDF.** Es lo mismo
-   que pasa hoy con `color`: el único color variable que se aplica es el que elige el cliente.
+3. **`fill.color` "De la compra"** (`value_mode: "dynamic"` + `dynamic_attribute_id`) se aplica con el
+   color del atributo de la variante, igual que `color`, `border.color` y `text_stroke.color` (ver
+   PDF_COLOR_ICONO_DE_LA_COMPRA_RESPUESTA.md).
 
 ---
 
