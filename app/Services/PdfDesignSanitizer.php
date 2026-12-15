@@ -290,8 +290,10 @@ class PdfDesignSanitizer
 
     /**
      * Whitelist de un objeto `color` (data.pages[].elements[].color, o
-     * .fill.color de un `background`): mode/value + dynamic_attribute_id
-     * (reservado, sin uso en el backend todavía) + editable_by_customer +
+     * .fill.color de un `background`): mode/value + value_mode/
+     * dynamic_attribute_id (color "De la compra": EtiquetaService lo resuelve
+     * con el color del atributo de la variante, ver
+     * PDF_COLOR_ICONO_DE_LA_COMPRA.md) + editable_by_customer +
      * `theme_id`/`theme_color_index` (PDF_TEMATICAS_EN_VIVO.md: referencia a
      * un color de una PdfTheme por posición — si están los dos,
      * EtiquetaService resuelve el hex REAL de esa temática en cada
@@ -304,6 +306,12 @@ class PdfDesignSanitizer
         return [
             'mode' => in_array($mode, ['hex', 'cmyk'], true) ? $mode : 'hex',
             'value' => isset($color['value']) ? strip_tags((string) $color['value']) : null,
+            // Sin esto el editor reabría el color como "Fijo".
+            // Sin value_mode (diseños viejos), un color con editable_by_customer
+            // ya era "De la compra".
+            'value_mode' => ($color['value_mode'] ?? null) === 'dynamic'
+                || (!isset($color['value_mode']) && ($color['editable_by_customer'] ?? false) === true)
+                ? 'dynamic' : 'fixed',
             'dynamic_attribute_id' => is_numeric($color['dynamic_attribute_id'] ?? null) ? (int) $color['dynamic_attribute_id'] : null,
             'editable_by_customer' => ($color['editable_by_customer'] ?? false) === true,
             'theme_id' => is_numeric($color['theme_id'] ?? null) ? (int) $color['theme_id'] : null,
