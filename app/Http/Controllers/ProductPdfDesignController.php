@@ -1998,7 +1998,22 @@ class ProductPdfDesignController extends Controller
     }
 
     /**
-     * Índices `$plantilla['imagen'][N]` de la vista, en orden de aparición.
+     * Índices `$plantilla['imagen'][N]` de la vista, en orden de aparición —
+     * expandiendo los que caen dentro de un `@for ($i = 0; $i < N; $i++)
+     * ... @endfor` de bound LITERAL (ej. "principal/LLAMAS.blade.php",
+     * MAXI/SEGUNDO DISEÑO: 8/6 índices DISTINTOS escritos una sola vez en el
+     * .blade.php pero dibujados N veces) repitiendo ese tramo N veces, para
+     * que la cantidad total vuelva a coincidir con los íconos reales que
+     * dompdf dibuja. Sin esto, extraer el texto una sola vez da una
+     * secuencia más corta que los íconos detectados y
+     * mapIconElementsToSequenceIndexes() cae al mapeo por columna (pensado
+     * para vinilo), asignando el ícono equivocado a la mitad de las celdas
+     * (ej. Llamas: de 12 íconos de la temática terminaban usándose 6).
+     * Un `@for` con bound DINÁMICO (ej. vinilo: "$i < $plantilla['columna']",
+     * un número de columnas que no se conoce acá) se deja TAL CUAL aparece
+     * en el texto — es justo el caso que ya resuelve el mapeo por columna
+     * más abajo, no hay que expandirlo.
+     *
      * Si se pasan `$imagenes` (los archivos reales de la carpeta de íconos,
      * ver buildTematicaImagenes()), se descartan los N fuera de esa carpeta:
      * un índice inexistente se dibuja como un <img> vacío (la celda sale SIN
@@ -2015,12 +2030,67 @@ class ProductPdfDesignController extends Controller
         if (!is_file($bladePath)) {
             return [];
         }
-        preg_match_all("/\\\$plantilla\[['\"]imagen['\"]\]\[(\d+)\]/", file_get_contents($bladePath), $m);
-        $sequence = array_map('intval', $m[1] ?? []);
+        $sequence = $this->extractIconIndexesExpandingLoops(file_get_contents($bladePath));
         if (!empty($imagenes)) {
             $sequence = array_values(array_filter($sequence, fn($n) => isset($imagenes[$n])));
         }
         return $sequence;
+    }
+
+    /**
+     * Recorre el contenido buscando bloques `@for ($i = 0; $i < N; $i++)
+     * ... @endfor` con N literal (un entero escrito tal cual, no una
+     * variable) — asume que no están anidados, como en todas las vistas
+     * `tematica/*` existentes. Fuera de esos bloques, cada índice
+     * `$plantilla['imagen'][N]` se cuenta una vez, en el orden en que
+     * aparece; DENTRO de uno, el tramo de índices de ese bloque se repite N
+     * veces seguidas (el mismo orden en que dompdf dibuja cada vuelta del
+     * `@for`).
+     */
+    private function extractIconIndexesExpandingLoops(string $contenido): array
+    {
+        $patronIndice = "/\\\$plantilla\[['\"]imagen['\"]\]\[(\d+)\]/";
+        $patronFor = '/@for\s*\(\s*\$i\s*=\s*0\s*;\s*\$i\s*<\s*(\d+)\s*;\s*\$i\+\+\s*\)/';
+
+        $secuencia = [];
+        $cursor = 0;
+        while (preg_match($patronFor, $contenido, $mFor, PREG_OFFSET_CAPTURE, $cursor)) {
+            $inicioFor = $mFor[0][1];
+            $finAperturaFor = $inicioFor + strlen($mFor[0][0]);
+            $repeticiones = (int) $mFor[1][0];
+
+            // Texto entre el cursor y este @for: índices sueltos, una sola vez.
+            $previo = substr($contenido, $cursor, $inicioFor - $cursor);
+            preg_match_all($patronIndice, $previo, $mPrevio);
+            foreach ($mPrevio[1] as $n) {
+                $secuencia[] = (int) $n;
+            }
+
+            $posEndfor = strpos($contenido, '@endfor', $finAperturaFor);
+            if ($posEndfor === false) {
+                // @for sin @endfor (no debería pasar) — se trata el resto como texto suelto.
+                $cursor = $finAperturaFor;
+                continue;
+            }
+
+            $cuerpo = substr($contenido, $finAperturaFor, $posEndfor - $finAperturaFor);
+            preg_match_all($patronIndice, $cuerpo, $mCuerpo);
+            $indicesCuerpo = array_map('intval', $mCuerpo[1]);
+            for ($i = 0; $i < $repeticiones; $i++) {
+                array_push($secuencia, ...$indicesCuerpo);
+            }
+
+            $cursor = $posEndfor + strlen('@endfor');
+        }
+
+        // Lo que queda después del último @for (o todo el archivo, si no hay ninguno).
+        $resto = substr($contenido, $cursor);
+        preg_match_all($patronIndice, $resto, $mResto);
+        foreach ($mResto[1] as $n) {
+            $secuencia[] = (int) $n;
+        }
+
+        return $secuencia;
     }
 
     /**
