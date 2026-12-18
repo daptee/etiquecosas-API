@@ -290,6 +290,8 @@ Route::middleware('jwt.auth')->prefix('product-pdf-designs')->group(function () 
 Route::middleware('jwt.auth')->prefix('costs')->group(function () {
     Route::get('/', [CostController::class, 'index']);
     Route::get('/{id}', [CostController::class, 'show']);
+    Route::get('/{id}/products-preview', [CostController::class, 'productsPreview']);
+    Route::post('/{id}/apply', [CostController::class, 'apply']);
     Route::post('/', [CostController::class, 'store']);
     Route::put('/{id}', [CostController::class, 'update']);
     Route::delete('/{id}', [CostController::class, 'delete']);
