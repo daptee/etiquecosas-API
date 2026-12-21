@@ -152,6 +152,11 @@ class Product extends Model
         return $this->hasOne(ProductCustomization::class);
     }
 
+    public function sheetConfig()
+    {
+        return $this->hasOne(ProductSheetConfig::class);
+    }
+
     public function images()
     {
         return $this->hasMany(ProductImage::class)->orderBy('position');
