@@ -795,7 +795,7 @@ class ProductController extends Controller
         }
 
         if ($request->has('attributes_values')) {
-            $syncData = $this->buildAttributeValuesSyncData($request->input('attributes_values'), $request->file('attributes_values') ?? []);
+            $syncData = $this->buildAttributeValuesSyncData($request->input('attributes_values'), $request->file('attributes_values') ?? [], $product);
             $product->attributeValues()->sync($syncData);
         } else {
             $product->attributeValues()->detach();
@@ -1449,7 +1449,7 @@ class ProductController extends Controller
         }
 
         if ($request->has('attributes_values')) {
-            $syncData = $this->buildAttributeValuesSyncData($request->input('attributes_values'), $request->file('attributes_values') ?? []);
+            $syncData = $this->buildAttributeValuesSyncData($request->input('attributes_values'), $request->file('attributes_values') ?? [], $product);
             $product->attributeValues()->sync($syncData);
         } else {
             $product->attributeValues()->detach();
@@ -2241,6 +2241,7 @@ class ProductController extends Controller
             ? json_decode($pivot->pivot->metadata_override, true)
             : [];
 
+        // Un producto puede tener varias imágenes por valor: este endpoint agrega.
         $images = $currentOverride['images'] ?? [];
         foreach ($request->file('images') as $file) {
             $path = 'images/attributes/product-overrides/' . uniqid('po_') . '.' . $file->getClientOriginalExtension();
@@ -2267,29 +2268,80 @@ class ProductController extends Controller
      *   - Con img: attributes_values[N][img] = archivo subido
      *   - Legacy:  [1, 2, 3]  (IDs directos, sin override)
      */
-    private function buildAttributeValuesSyncData(array $input, array $files = []): array
+    private function buildAttributeValuesSyncData(array $input, array $files = [], ?Product $product = null): array
     {
+        // Overrides actuales del producto: si el front no manda img/delete_img/metadata_override
+        // para un valor, se conserva el override existente (antes se borraba en cada guardado).
+        $currentOverrides = [];
+        if ($product && $product->exists) {
+            foreach ($product->attributeValues()->get() as $value) {
+                $raw = $value->pivot->metadata_override ?? null;
+                $decoded = is_string($raw) ? json_decode($raw, true) : $raw;
+                $currentOverrides[$value->id] = is_array($decoded) ? $decoded : [];
+            }
+        }
+
         $syncData = [];
+        $filesToDelete = [];
         foreach ($input as $index => $item) {
             if (is_array($item) && isset($item['id'])) {
                 $id       = (int) $item['id'];
-                $override = isset($item['metadata_override']) ? $item['metadata_override'] : [];
+                $current  = $currentOverrides[$id] ?? [];
+                $override = isset($item['metadata_override']) && is_array($item['metadata_override'])
+                    ? $item['metadata_override']
+                    : $current;
 
-                // Procesar imagen subida en attributes_values[N][img]
+                // El form del producto maneja solo la imagen principal (images[0], la que se
+                // muestra); las demás imágenes del producto para ese valor se conservan.
+                $images = array_values($override['images'] ?? []);
                 if (!empty($files[$index]['img'])) {
                     $file    = $files[$index]['img'];
                     $path    = 'images/attributes/product-overrides/' . uniqid('po_') . '.' . $file->getClientOriginalExtension();
                     Storage::disk('public_uploads')->put($path, file_get_contents($file));
-                    $override['images'] = [$path];
+                    $images[0] = $path;
+                } elseif (!empty($item['delete_img'])) {
+                    array_shift($images);
                 }
+                if ($images) {
+                    $override['images'] = $images;
+                } else {
+                    unset($override['images']);
+                }
+
+                $filesToDelete = array_merge(
+                    $filesToDelete,
+                    array_diff($current['images'] ?? [], $override['images'] ?? [])
+                );
 
                 $syncData[$id] = [
                     'metadata_override' => !empty($override) ? json_encode($override) : null,
                 ];
             } elseif (is_numeric($item)) {
-                $syncData[(int) $item] = ['metadata_override' => null];
+                $id = (int) $item;
+                $syncData[$id] = [
+                    'metadata_override' => !empty($currentOverrides[$id]) ? json_encode($currentOverrides[$id]) : null,
+                ];
             }
         }
+
+        // Valores que se quitaron del producto: limpiar sus imágenes de override
+        foreach ($currentOverrides as $id => $override) {
+            if (!isset($syncData[$id])) {
+                $filesToDelete = array_merge($filesToDelete, $override['images'] ?? []);
+            }
+        }
+        $this->deleteOverrideImageFiles($filesToDelete);
+
         return $syncData;
+    }
+
+    private function deleteOverrideImageFiles(array $paths): void
+    {
+        foreach (array_unique($paths) as $path) {
+            if (is_string($path) && str_starts_with($path, 'images/attributes/product-overrides/')
+                && Storage::disk('public_uploads')->exists($path)) {
+                Storage::disk('public_uploads')->delete($path);
+            }
+        }
     }
 }
