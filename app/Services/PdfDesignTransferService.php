@@ -128,6 +128,7 @@ class PdfDesignTransferService
                 'name' => $design->name,
                 'label_shape_id' => $design->label_shape_id,
                 'fill_mode' => $design->fill_mode,
+                'mostrar_preview_pdf_acumulable' => $design->mostrar_preview_pdf_acumulable,
                 'accumulation_group_attribute' => $design->accumulation_group_attribute,
                 'accumulation_split_attributes' => $design->accumulation_split_attributes,
                 'accumulation_cols' => $design->accumulation_cols,
