@@ -59,6 +59,7 @@ CREATE INDEX idx_updated_at ON general_content(updated_at);
 --     "maintenance_mode": false,
 --     "mostrar_banner_superior": true,
 --     "mostrar_newsletter": true,
---     "mensaje_personalizado": ""
+--     "mensaje_personalizado": "",
+--     "mostrar_preview_pdf_acumulable": true
 --   }
 -- }

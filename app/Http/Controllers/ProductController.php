@@ -10,6 +10,7 @@ use App\Models\ProductVariant;
 use App\Models\ProductCustomization;
 use App\Models\ProductImage;
 use App\Models\ProductWholesale;
+use App\Models\GeneralContent;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Mail;
@@ -420,7 +421,7 @@ class ProductController extends Controller
             'relatedProducts.tag:id,name,color',
             'relatedProducts.stockStatus:id,name',
             'variants',
-            'pdfDesigns:id,label_shape_id,name,data',
+            'pdfDesigns:id,label_shape_id,name,data,fill_mode',
             'pdfDesigns.labelShape:id,name,shape_type,width_cm,height_cm,data',
         ])->makeHidden([
                     'created_at',
@@ -467,9 +468,26 @@ class ProductController extends Controller
      * EtiquetaService para el PDF real. Va ANTES de filterPdfDesignsByPivotPage
      * (que filtra por id de página, no depende de que el contenido ya esté resuelto).
      */
+    /**
+     * Interruptor global en general_content.content.configuracion
+     * (mostrar_preview_pdf_acumulable) que decide si la web debe renderizar
+     * la vista previa de los diseños acumulables. Default true para no
+     * romper el comportamiento actual si todavía no se guardó la clave.
+     */
+    private function mostrarPreviewPdfAcumulable(): bool
+    {
+        $content = optional(GeneralContent::first())->content ?? [];
+        return (bool) ($content['configuracion']['mostrar_preview_pdf_acumulable'] ?? true);
+    }
+
     private function resolvePdfDesignsPreview(Product $product): void
     {
+        $mostrarPreviewAcumulable = $this->mostrarPreviewPdfAcumulable();
+
         foreach ($product->pdfDesigns as $design) {
+            $design->es_acumulable = $design->esAcumulable();
+            $design->mostrar_preview_pdf_acumulable = $mostrarPreviewAcumulable;
+
             $data = $design->data;
             if (empty($data['pages']) || !is_array($data['pages'])) {
                 continue;
@@ -530,7 +548,7 @@ class ProductController extends Controller
             'relatedProducts.tag:id,name,color',
             'relatedProducts.stockStatus:id,name',
             'variants',
-            'pdfDesigns:id,label_shape_id,name,data',
+            'pdfDesigns:id,label_shape_id,name,data,fill_mode',
             'pdfDesigns.labelShape:id,name,shape_type,width_cm,height_cm,data',
         ])->makeHidden([
                     'created_at',
