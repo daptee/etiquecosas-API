@@ -2,7 +2,9 @@
 
 Cada mañana el sistema agrega a las planillas de Google (la interna y las de proveedores) las ventas **aprobadas el día anterior** de los productos que tengan la exportación activa. Después borra las filas más viejas que la retención configurada en cada planilla.
 
-Las planillas son las mismas que ya editan a mano. El proceso está pensado para convivir con eso:
+Las planillas se arman de cero: se crea una planilla vacía en Drive, se comparte con la cuenta de servicio y se carga en el sistema. **El sistema crea solo las pestañas** (Textil, Vinilo y la propia de cada producto) **y sus encabezados** la primera vez que tiene ventas para escribir. La pestaña "Hoja 1" que trae Google por defecto se puede borrar.
+
+Después las pueden editar a mano. El proceso está pensado para convivir con eso:
 
 - **Ubica las columnas por el texto del encabezado** (fila 1), no por posición. Si mueven columnas o agregan las suyas, se sigue escribiendo en el lugar correcto. Al comparar no importan mayúsculas ni tildes.
 - **Las columnas que faltan se agregan al final**, sin tocar las existentes.
@@ -27,12 +29,13 @@ Entran las ventas cuya **primera aprobación** fue ese día y que hoy no estén 
 
 ## Puesta en marcha (una sola vez)
 
-1. **Google Cloud**: crear un proyecto, habilitar **Google Sheets API** y crear una **cuenta de servicio** (Service Account). Generar una clave JSON.
-2. **Servidor**: subir el JSON a `storage/app/google/service-account.json`. Si va en otra ruta, setear `GOOGLE_SHEETS_CREDENTIALS=/ruta/al/archivo.json` en `.env`. No va al repo.
-3. **Compartir cada planilla** (la interna y la de cada proveedor) con el email de la cuenta de servicio, **como Editor**. El email aparece en `GET /api/sheet-exports/service-account`.
-4. `php artisan migrate`
-5. Cargar las planillas desde el panel y probar el acceso (`POST /destinations/{id}/test`).
-6. **Cron del hosting**: agregar un cron diario a la mañana (por ejemplo, 07:00) igual que los otros:
+1. **Planillas**: crear en Drive una planilla vacía para uso interno y una por cada proveedor.
+2. **Google Cloud**: crear un proyecto, habilitar **Google Sheets API** y crear una **cuenta de servicio** (Service Account). Generar una clave JSON.
+3. **Servidor**: subir el JSON a `storage/app/google/service-account.json`. Si va en otra ruta, setear `GOOGLE_SHEETS_CREDENTIALS=/ruta/al/archivo.json` en `.env`. No va al repo.
+4. **Compartir cada planilla** (la interna y la de cada proveedor) con el email de la cuenta de servicio, **como Editor**. El email aparece en `GET /api/sheet-exports/service-account`.
+5. `php artisan migrate`
+6. Cargar las planillas desde el panel y probar el acceso (`POST /destinations/{id}/test`).
+7. **Cron del hosting**: agregar un cron diario a la mañana (por ejemplo, 07:00) igual que los otros:
    `GET https://<api>/api/export-sales-sheets`
    Opcional: si se setea `GOOGLE_SHEETS_CRON_TOKEN` en `.env`, la URL tiene que llevar `?token=<valor>`.
 
@@ -81,7 +84,7 @@ Body de POST/PUT:
 ```
 
 - `spreadsheet`: se puede pegar la URL completa o solo el ID.
-- `textilTab` / `viniloTab`: solo para `internal`. Son los nombres **exactos** de esas pestañas en la planilla que ya tienen.
+- `textilTab` / `viniloTab`: solo para `internal`. Son opcionales, y por defecto valen "Textil" y "Vinilo". Si después renombran la pestaña en Google, hay que actualizar el nombre acá; si no, el sistema crea otra pestaña con el nombre viejo.
 - `retentionMonths`: de 1 a 36. Si no se manda, el valor por defecto es 2 para la interna y 3 para las de proveedor.
 
 ### Configuración por producto
