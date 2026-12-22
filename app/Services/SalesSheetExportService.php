@@ -87,16 +87,21 @@ class SalesSheetExportService
                 $tab = $config->resolveTabName();
                 $key = $config->sheet_destination_id . '|' . $tab;
 
-                $groups[$key] ??= ['destination' => $config->destination, 'tab' => $tab, 'columns' => [], 'rows' => [], 'items' => []];
+                $groups[$key] ??= ['destination' => $config->destination, 'tab' => $tab, 'columns' => [[], [], []], 'rows' => [], 'items' => []];
                 $built = $this->buildRows($line, $config, $approvalDates[$sale->id]);
 
-                $groups[$key]['columns'] = self::mergeColumns($groups[$key]['columns'], $built['columns']);
+                // Se unen por bloque (fijas / personalización / atributos) para
+                // que un atributo no quede intercalado entre Nombre y Apellido.
+                foreach ($built['columns'] as $block => $cols) {
+                    $groups[$key]['columns'][$block] = self::mergeColumns($groups[$key]['columns'][$block], $cols);
+                }
                 array_push($groups[$key]['rows'], ...$built['rows']);
                 $groups[$key]['items'][] = ['line' => $line, 'config' => $config, 'rows' => count($built['rows'])];
             }
         }
 
         foreach ($groups as $group) {
+            $group['columns'] = array_merge(...$group['columns']);
             /** @var SheetDestination $destination */
             $destination = $group['destination'];
             $label = "{$destination->name} / {$group['tab']}";
@@ -205,11 +210,14 @@ class SalesSheetExportService
     /**
      * Filas de una línea de venta para una configuración.
      *
-     * @return array{columns: string[], rows: array<int, array<string, mixed>>}
+     * @return array{columns: array{0: string[], 1: string[], 2: string[]}, rows: array<int, array<string, mixed>>}
+     *         columns por bloque: [fijas, personalización, atributos]
      */
     public function buildRows(SaleProduct $line, ProductSheetConfig $config, Carbon $approvalDate): array
     {
         $columns = [self::COL_DATE, self::COL_ORDER];
+        $personalColumns = [];
+        $attributeColumns = [];
         $base = [
             self::COL_DATE => $approvalDate->toDateString(),
             self::COL_ORDER => (int) $line->sale_id,
@@ -230,7 +238,7 @@ class SalesSheetExportService
         }
 
         foreach ($this->personalization($line) as $header => $value) {
-            $columns[] = $header;
+            $personalColumns[] = $header;
             $base[$header] = $value;
         }
 
@@ -240,13 +248,13 @@ class SalesSheetExportService
             if (array_key_exists($header, $base)) {
                 $header .= ' (atributo)';
             }
-            $columns[] = $header;
+            $attributeColumns[] = $header;
             $base[$header] = $value;
         }
 
         $rows = $byColumn ? [$base] : array_fill(0, min($quantity, self::MAX_ROWS_PER_LINE), $base);
 
-        return ['columns' => $columns, 'rows' => $rows];
+        return ['columns' => [$columns, $personalColumns, $attributeColumns], 'rows' => $rows];
     }
 
     /** Un dato personalizado por columna. Los vacíos no generan columna. */
