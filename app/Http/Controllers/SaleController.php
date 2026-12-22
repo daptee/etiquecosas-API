@@ -30,6 +30,7 @@ use App\Services\CintaCoserService;
 use App\Services\CintaPlancharService;
 use App\Services\EtiquetaService;
 use App\Services\SelloService;
+use App\Services\SaleCartValidationService;
 use App\Exceptions\InsufficientStockException;
 use App\Services\StockService;
 use App\Traits\ApiResponse;
@@ -429,6 +430,22 @@ class SaleController extends Controller
         if ($variantErrors) {
             $this->logAudit(null, 'Sale Validation Fail (Create - Missing Variant)', $request->all(), $variantErrors);
             return $this->validationError($variantErrors, 'Faltan variantes por seleccionar');
+        }
+
+        // 🛒 El carrito pudo armarse días antes: se valida contra los datos
+        // actuales del admin (producto publicado, variante, atributos,
+        // personalización y precio). Las mayoristas quedan afuera porque su
+        // precio lo calcula el front con reglas que acá no se replican.
+        if ((int) $request->channel_id !== 4) {
+            $cartErrors = app(SaleCartValidationService::class)->validate($request->products, (float) $request->subtotal);
+            if ($cartErrors) {
+                $this->logAudit(null, 'Sale Validation Fail (Create - Cart Out Of Date)', $request->all(), $cartErrors);
+                return $this->error(
+                    'Algunos productos del carrito cambiaron. Revisalo antes de confirmar la compra.',
+                    422,
+                    ['code' => SaleCartValidationService::ERROR_CODE, 'errors' => $cartErrors]
+                );
+            }
         }
 
         // buscar si existe el cliente por email nada mas no creamos nada aun.
