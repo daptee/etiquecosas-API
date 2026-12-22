@@ -41,5 +41,13 @@ return [
         'capi_token' => env('META_CAPI_TOKEN'),
     ],
 
+    // Exportación diaria de ventas a Google Sheets (ver GOOGLE_SHEETS_EXPORT.md).
+    'google_sheets' => [
+        // JSON de la service account. Fuera del repo (storage/ está en .gitignore).
+        'credentials' => env('GOOGLE_SHEETS_CREDENTIALS') ?: storage_path('app/google/service-account.json'),
+        // Si está seteado, GET /export-sales-sheets exige ?token= igual a este valor.
+        'cron_token' => env('GOOGLE_SHEETS_CRON_TOKEN'),
+    ],
+
     'front_url' => env('FRONT_URL', 'http://localhost:3000'),
 ];

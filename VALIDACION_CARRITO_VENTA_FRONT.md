@@ -1,0 +1,153 @@
+# Validación del carrito al crear la venta
+
+## Contexto
+
+Un cliente puede armar el carrito hoy y confirmarlo días después. En el medio el admin pudo cambiar el producto: el precio, el estado, una variante o la personalización. Hasta ahora el back creaba la venta con los datos viejos que mandaba el front.
+
+Ahora `POST /v1/sales` valida cada producto del carrito contra los datos actuales del admin. Si algo no coincide, **la venta no se crea** y el back responde un `422` con el código `CART_OUT_OF_DATE` y el detalle de qué cambió en cada producto.
+
+- **No cambia nada del carrito ni del request.** Se sigue mandando lo mismo de siempre.
+- Solo aplica a ventas **minoristas** (todo canal salvo `channel_id = 4`, Mayorista). Las mayoristas siguen como hasta ahora.
+- La validación corre antes de crear el cliente o la venta, así que si rebota no queda nada a medio crear y se puede reintentar.
+
+---
+
+## Qué hay que hacer en el front
+
+1. Al confirmar la compra, si `POST /v1/sales` responde **422** con `data.code === "CART_OUT_OF_DATE"`:
+   - **No** ir a Mercado Pago.
+   - Mostrarle al cliente que algunos productos cambiaron, con los mensajes de `data.errors`.
+   - Volver a pedir los productos afectados (`GET` del producto) para actualizar el carrito: precio nuevo, variantes y opciones disponibles, campos de personalización.
+   - Si el producto ya no está disponible, sacarlo del carrito o pedirle al cliente que lo saque.
+2. Cuando el cliente revisó el carrito, volver a confirmar normalmente.
+
+---
+
+## Formato de la respuesta
+
+```json
+{
+  "message": "Algunos productos del carrito cambiaron. Revisalo antes de confirmar la compra.",
+  "data": {
+    "code": "CART_OUT_OF_DATE",
+    "errors": {
+      "products.0.unit_price": [
+        "El precio de \"Etiquetas para frascos\" cambió: ahora es $24.053,00."
+      ],
+      "products.2.customization_data": [
+        "Falta completar el nombre de \"Botinero personalizado\".",
+        "El apellido de \"Botinero personalizado\" admite hasta 15 caracteres."
+      ]
+    }
+  }
+}
+```
+
+- `data.errors` tiene la misma forma que los errores de validación de Laravel: clave → lista de mensajes.
+- La clave es `products.N.campo`, donde **`N` es la posición del producto en el array `products` que mandó el front** (empieza en 0). Con eso se sabe qué línea del carrito marcar.
+- Los mensajes ya están en español y se pueden mostrar tal cual.
+- Puede venir más de una clave y más de un mensaje por clave.
+
+> ⚠️ Ojo con la ubicación de los errores: en este caso vienen en **`data.errors`**. En los errores de validación comunes (campos faltantes, formato inválido) vienen en **`errors`**, en la raíz de la respuesta. Ver la tabla del final.
+
+---
+
+## Errores posibles
+
+### `products.N.product_id`: el producto ya no está disponible
+
+| Mensaje | Cuándo |
+|---|---|
+| `El producto "X" ya no está disponible.` | El producto ya no está **Publicado** (pasó a Borrador o Pausado). |
+| `El producto ya no está disponible.` | El producto se borró (por eso el mensaje no trae el nombre). |
+
+**Qué hacer:** sacar el producto del carrito. Cuando aparece este error no se valida nada más de esa línea.
+
+### `products.N.variant_id`: la variante cambió
+
+| Mensaje | Cuándo |
+|---|---|
+| `La variante elegida de "X" ya no está disponible.` | La variante se borró o no pertenece a ese producto. |
+| `El producto "X" ya no tiene variantes.` | El producto pasó a ser simple y el carrito manda `variant_id`. |
+
+**Qué hacer:** volver a pedir el producto y que el cliente elija una variante de nuevo (o ninguna, si ya no tiene). Cuando aparece este error no se valida nada más de esa línea.
+
+### `products.N.selected_attributes`: las opciones "Todos" cambiaron
+
+Aplica a las variantes con atributos comodín ("Todos"), donde el cliente elige el valor. Ver [VARIANTES_TODOS.md](VARIANTES_TODOS.md).
+
+| Mensaje | Cuándo |
+|---|---|
+| `Falta elegir una opción para "X".` | La variante tiene un atributo "Todos" y el carrito no manda la elección en `selected_attributes`. También pasa si el admin agregó un atributo "Todos" después de que se armó el carrito. |
+| `Una de las opciones elegidas para "X" ya no está disponible.` | El valor elegido ya no está entre los valores habilitados del atributo. |
+| `Las opciones de "X" cambiaron.` | El carrito manda una elección de un atributo que la variante ya no tiene como "Todos". |
+
+**Qué hacer:** volver a pedir el producto y que el cliente elija de nuevo las opciones.
+
+> ⚠️ Importante: ahora **siempre** hay que mandar en `selected_attributes` una elección por cada atributo "Todos" de la variante: `{ "attribute_id": ..., "attribute_value_id": ... }`. Si algún flujo del front no la manda, esas ventas van a rebotar.
+
+### `products.N.unit_price`: el precio cambió
+
+| Mensaje | Cuándo |
+|---|---|
+| `El precio de "X" cambió: ahora es $Y.` | El `unit_price` que mandó el front difiere en más de **$1** del precio actual. |
+
+El precio actual se calcula así:
+
+1. Si la línea tiene variante y la variante tiene precio propio (> 0), se usa el precio de la variante. Si no, el del producto.
+2. Si ese precio tiene **precio de oferta** (`discounted_price` > 0 y menor al precio) y hoy está dentro de `discounted_start` / `discounted_end` (inclusive), se usa el precio de oferta.
+
+Se tolera hasta $1 de diferencia por unidad, por el redondeo a pesos enteros. Típicamente este error aparece porque subió el precio o porque terminó (o empezó) una oferta entre que se armó el carrito y se confirmó.
+
+**Qué hacer:** actualizar el precio de la línea con el del producto, recalcular el subtotal y los cupones, y mostrárselo al cliente antes de volver a confirmar.
+
+### `products.N.customization_data`: la personalización cambió
+
+Se valida contra la configuración de personalización actual del producto (`customization` en el admin).
+
+**Campos de texto:** nombre (`form.name`), apellido (`form.lastName`), texto (`form.text`) y listado (`form.list`).
+
+| Mensaje | Cuándo |
+|---|---|
+| `"X" ya no lleva {nombre/apellido/texto/listado} en la personalización.` | El campo viene completo pero el admin lo desactivó, o el producto dejó de ser personalizable. |
+| `Falta completar el {nombre/apellido/texto/listado} de "X".` | El campo está activo, es **obligatorio** y viene vacío. También pasa si el admin lo agregó como obligatorio después de que se armó el carrito. |
+| `El {nombre/apellido/texto} de "X" admite hasta N caracteres.` | El valor supera el máximo de caracteres configurado. El listado no tiene máximo. |
+
+**Color e ícono:**
+
+| Mensaje | Cuándo |
+|---|---|
+| `El color elegido para "X" ya no está disponible.` | La opción de color está activa, el producto tiene una lista de colores permitidos y el color elegido (`color.id`) ya no está en esa lista. |
+| `El ícono elegido para "X" ya no está disponible.` | Lo mismo para el ícono (`icon.id`). |
+
+Si la opción de color o ícono está desactivada en el producto, lo que mande el front en `color` / `icon` se ignora y no da error.
+
+**Qué hacer:** volver a pedir el producto, mostrarle al cliente el formulario de personalización actualizado y que lo complete o corrija.
+
+### `subtotal`: el subtotal no coincide
+
+| Mensaje | Cuándo |
+|---|---|
+| `El subtotal ($A) no coincide con la suma de los productos ($B).` | `subtotal` difiere en más de $1 de la suma de `unit_price × quantity` de todos los productos. |
+
+Esta clave no lleva `products.N.` adelante. No es un cambio del admin sino un error de cálculo del front: el `subtotal` tiene que ser la suma de las líneas **antes** de cupones y envío. Lo normal es que salga junto con un error de precio, si el front actualizó un precio pero no recalculó el subtotal.
+
+---
+
+## Resumen de todos los 422 de `POST /v1/sales`
+
+| Caso | `message` | Dónde vienen los errores | Código |
+|---|---|---|---|
+| Campos faltantes o con formato inválido | `Error de validacion` | `errors` (raíz) | — |
+| Producto variable sin variante elegida | `Faltan variantes por seleccionar` | `errors` (raíz) | — |
+| **El carrito no coincide con el admin** | `Algunos productos del carrito cambiaron. Revisalo antes de confirmar la compra.` | **`data.errors`** | **`data.code = "CART_OUT_OF_DATE"`** |
+| Compra en $0 sin cupón que lo permita | (mensaje del cupón) | — | `data.code = "FREE_CHECKOUT_NOT_ALLOWED"` (ver [COMPRA_SIN_CARGO_CUPON.md](COMPRA_SIN_CARGO_CUPON.md)) |
+| Mayorista sin stock suficiente | `Stock insuficiente para confirmar el pedido` | `data` | — |
+
+El orden en que se chequean es el de la tabla: si falta un campo obligatorio no se llega a validar el carrito.
+
+---
+
+## Recuperación de carrito abandonado
+
+La validación también corre cuando se confirma un carrito recuperado (`recovered_sale_id`), incluso si el carrito llega sin cambios. Si el producto cambió desde que se armó la venta original, la confirmación rebota con `CART_OUT_OF_DATE` igual que cualquier otra compra, y el front tiene que actualizar el carrito como se describe arriba.

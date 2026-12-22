@@ -23,6 +23,7 @@ use App\Http\Controllers\PdfSheetSizeTypeController;
 use App\Http\Controllers\PliegoController;
 use App\Http\Controllers\ProductPdfDesignController;
 use App\Http\Controllers\CostController;
+use App\Http\Controllers\SheetExportController;
 use App\Http\Controllers\ConfigurationTagController;
 use App\Http\Controllers\ProfileController;
 use App\Http\Controllers\ClientController;
@@ -58,6 +59,8 @@ Route::get('/clean', [BackupController::class, 'cleanOldBackups']);
 Route::get('/notify-production', [BackupController::class, 'notifyProductionOrders']);
 Route::get('/notify-stalled-production', [BackupController::class, 'notifyStalledProduction']);
 Route::get('/process-abandoned-carts', [BackupController::class, 'processAbandonedCarts']);
+// Exportación diaria de ventas a Google Sheets (cron del hosting, 1 vez por día a la mañana)
+Route::get('/export-sales-sheets', [SheetExportController::class, 'cron']);
 
 // Auth
 Route::post('login', [LoginController::class, 'login']);
@@ -286,10 +289,29 @@ Route::middleware('jwt.auth')->prefix('product-pdf-designs')->group(function () 
     Route::delete('/{id}/products/{linkId}', [ProductPdfDesignController::class, 'detachProduct']);
 });
 
+// Google Sheets (exportación de ventas)
+Route::middleware('jwt.auth')->prefix('sheet-exports')->group(function () {
+    Route::get('/service-account', [SheetExportController::class, 'serviceAccount']);
+    Route::post('/run', [SheetExportController::class, 'run']);
+    Route::get('/logs', [SheetExportController::class, 'logs']);
+
+    Route::get('/destinations', [SheetExportController::class, 'indexDestinations']);
+    Route::post('/destinations', [SheetExportController::class, 'storeDestination']);
+    Route::get('/destinations/{id}', [SheetExportController::class, 'showDestination']);
+    Route::put('/destinations/{id}', [SheetExportController::class, 'updateDestination']);
+    Route::delete('/destinations/{id}', [SheetExportController::class, 'deleteDestination']);
+    Route::post('/destinations/{id}/test', [SheetExportController::class, 'testDestination']);
+
+    Route::get('/products/{productId}', [SheetExportController::class, 'showProductConfig']);
+    Route::put('/products/{productId}', [SheetExportController::class, 'updateProductConfig']);
+});
+
 // Cost
 Route::middleware('jwt.auth')->prefix('costs')->group(function () {
     Route::get('/', [CostController::class, 'index']);
     Route::get('/{id}', [CostController::class, 'show']);
+    Route::get('/{id}/products-preview', [CostController::class, 'productsPreview']);
+    Route::post('/{id}/apply', [CostController::class, 'apply']);
     Route::post('/', [CostController::class, 'store']);
     Route::put('/{id}', [CostController::class, 'update']);
     Route::delete('/{id}', [CostController::class, 'delete']);

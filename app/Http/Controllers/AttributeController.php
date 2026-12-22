@@ -178,16 +178,25 @@ class AttributeController extends Controller
         }
 
         $metadata = $attributeValue->metadata ?? [];
-        $existingImages = $metadata['images'] ?? [];
+        $previousImages = $metadata['images'] ?? [];
 
+        // Reemplaza las imágenes: antes se agregaban al final y como el front/web muestran
+        // images[0], quedaba siempre la primera que se subió.
+        $newImages = [];
         foreach ($request->file('images') as $file) {
             $path = 'images/attributes/values/' . uniqid('av_') . '.' . $file->getClientOriginalExtension();
             Storage::disk('public_uploads')->put($path, file_get_contents($file));
-            $existingImages[] = $path;
+            $newImages[] = $path;
         }
 
-        $metadata['images'] = $existingImages;
+        $metadata['images'] = $newImages;
         $attributeValue->update(['metadata' => $metadata]);
+
+        foreach ($previousImages as $oldPath) {
+            if (!in_array($oldPath, $newImages, true) && Storage::disk('public_uploads')->exists($oldPath)) {
+                Storage::disk('public_uploads')->delete($oldPath);
+            }
+        }
 
         $this->logAudit(Auth::user(), 'Upload Attribute Value Images', ['id' => $id], $attributeValue);
         return $this->success($attributeValue->fresh(), 'Imágenes subidas correctamente');
