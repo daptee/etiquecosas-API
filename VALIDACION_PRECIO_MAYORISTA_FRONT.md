@@ -61,10 +61,6 @@ Solo hay que **probarlo** con un usuario mayorista:
 3. Confirmar la compra: tiene que aparecer el aviso y no crearse la venta.
 4. Quitar el producto, volver a agregarlo y confirmar: la compra tiene que salir con el precio nuevo.
 
-### Mejoras recomendadas
+### Mejora recomendada
 
-1. **Refrescar el carrito con el precio mayorista.** Hoy, ante un error de `unit_price`, la línea se actualiza siempre con el precio minorista. Si el usuario es mayorista (`clientTypeId === 2`), hay que usar el cálculo de arriba y actualizar también `priceOriginal` y `wholesales`, porque se usan para recalcular al cambiar la cantidad.
-
-   Cuando esté listo, **avisar al back**: ahí el error de precio pasa a venir en `products.N.unit_price`, y el cliente ya no tiene que quitar el producto a mano. No conviene cambiarlo antes, porque la compra rebotaría una y otra vez.
-
-2. **Actualizar el precio al volver a agregar un producto.** Si la misma variante con la misma personalización ya está en el carrito, `addToCart` solo suma la cantidad y conserva el precio viejo. Tendría que tomar los datos de precio del producto recién agregado. Aplica también a minoristas.
+**Actualizar el precio al volver a agregar un producto.** Si la misma variante con la misma personalización ya está en el carrito, `addToCart` solo suma la cantidad y conserva el precio viejo. Tendría que tomar los datos de precio del producto recién agregado. Aplica también a minoristas.
