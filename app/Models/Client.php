@@ -88,4 +88,16 @@ class Client extends Authenticatable implements JWTSubject
 
         return $claims;
     }
+
+    /**
+     * Un teléfono es válido si tiene entre 8 y 15 dígitos (se ignoran espacios,
+     * guiones, paréntesis y +) y no es un mismo dígito repetido.
+     */
+    public static function isValidPhone(?string $phone): bool
+    {
+        $digits = preg_replace('/\D/', '', (string) $phone);
+
+        return preg_match('/^\d{8,15}$/', $digits) === 1
+            && preg_match('/^(\d)\1+$/', $digits) !== 1;
+    }
 }

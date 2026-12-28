@@ -49,9 +49,5 @@ return [
         'cron_token' => env('GOOGLE_SHEETS_CRON_TOKEN'),
     ],
 
-    // Activar recién cuando la web refresque el carrito con el precio mayorista
-    // (ver VALIDACION_PRECIO_MAYORISTA_FRONT.md, mejora 1).
-    'wholesale_cart_price_refresh' => env('WHOLESALE_CART_PRICE_REFRESH', false),
-
     'front_url' => env('FRONT_URL', 'http://localhost:3000'),
 ];

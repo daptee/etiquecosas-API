@@ -448,6 +448,20 @@ class SaleController extends Controller
             );
         }
 
+        // 📞 No se puede comprar sin un teléfono real ("-", "." o "0" no sirven).
+        // Alcanza con que sea válido el que manda el checkout o el que el
+        // cliente ya tiene guardado.
+        $hasValidPhone = Client::isValidPhone($request->client_phone);
+        if (!$hasValidPhone) {
+            $storedPhone = Client::withTrashed()->where('email', $request->client_mail)->value('phone');
+
+            if (!Client::isValidPhone($storedPhone)) {
+                $phoneErrors = ['client_phone' => ['Ingresá un teléfono válido, con código de área.']];
+                $this->logAudit(null, 'Sale Validation Fail (Create - Invalid Phone)', $request->all(), $phoneErrors);
+                return $this->validationError($phoneErrors);
+            }
+        }
+
         // buscar si existe el cliente por email nada mas no creamos nada aun.
         // withTrashed: el índice único de email incluye a los clientes con
         // soft delete, así que si el cliente fue borrado hay que reactivarlo
@@ -508,6 +522,12 @@ class SaleController extends Controller
             }
 
             $this->logAudit(null, 'Store Client Sale', $request->all(), $client);
+        }
+
+        // Si el cliente ya existía sin un teléfono válido, se guarda el del
+        // checkout. Uno válido no se pisa: este endpoint es público.
+        if ($hasValidPhone && !Client::isValidPhone($client->phone)) {
+            $client->update(['phone' => trim($request->client_phone)]);
         }
 
         // agregamos el client_id al request para crear la venta
