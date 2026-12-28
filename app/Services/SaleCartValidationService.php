@@ -14,8 +14,8 @@ use Illuminate\Support\Collection;
  * variantes, atributos o personalización): si algo no coincide, la venta no
  * se crea y el front tiene que actualizar el carrito.
  *
- * Solo aplica a ventas minoristas: el precio mayorista lo calcula el front
- * con reglas que el backend todavía no replica.
+ * validate() es para ventas minoristas; en las mayoristas solo se controla el
+ * precio, con validateWholesale().
  */
 class SaleCartValidationService
 {
@@ -77,6 +77,84 @@ class SaleCartValidationService
         }
 
         return empty($errors) ? null : $errors;
+    }
+
+    /**
+     * Ventas mayoristas: solo valida que el precio de cada línea sea el
+     * mayorista vigente. No valida el subtotal porque el front le suma el
+     * IVA según el medio de pago.
+     *
+     * El error va en "product_id" y no en "unit_price" a propósito: ante un
+     * error de unit_price el front refresca la línea con el precio MINORISTA
+     * y la compra volvería a rebotar; con product_id le pide al cliente que
+     * quite el producto, y al agregarlo de nuevo toma el precio correcto.
+     */
+    public function validateWholesale(array $lines): ?array
+    {
+        $products = Product::with(['variants', 'wholesales'])
+            ->whereIn('id', collect($lines)->pluck('product_id')->unique())
+            ->get()
+            ->keyBy('id');
+
+        $errors = [];
+
+        foreach ($lines as $index => $line) {
+            $product = $products->get($line['product_id']);
+            if (!$product) {
+                $errors["products.$index.product_id"] = ['El producto ya no está disponible.'];
+                continue;
+            }
+
+            $variantId = $line['variant_id'] ?? null;
+            $variant = $variantId ? $product->variants->firstWhere('id', (int) $variantId) : null;
+            if ($variantId && !$variant) {
+                $errors["products.$index.product_id"] = ["La variante elegida de \"{$product->name}\" ya no está disponible."];
+                continue;
+            }
+
+            $expectedPrice = $this->currentWholesalePrice($product, $variant, (int) $line['quantity']);
+            if (abs((float) $line['unit_price'] - $expectedPrice) > self::PRICE_TOLERANCE) {
+                $errors["products.$index.product_id"] = [sprintf(
+                    'El precio de "%s" cambió: ahora es %s. Quitalo del carrito y volvé a agregarlo.',
+                    $product->name,
+                    $this->formatPrice($expectedPrice)
+                )];
+            }
+        }
+
+        return empty($errors) ? null : $errors;
+    }
+
+    /**
+     * Precio mayorista vigente, con las mismas reglas que la web: el
+     * mayorista de la variante, si no el del producto, si no el precio
+     * normal; menos el descuento por cantidad de la línea. Si el producto no
+     * tiene nada mayorista cargado, se cobra como minorista (con oferta).
+     */
+    public function currentWholesalePrice(Product $product, ?ProductVariant $variant, int $quantity): float
+    {
+        $variantData = $variant ? ($variant->variant ?? []) : [];
+        $variantWholesale = (float) ($variantData['wholesale_price'] ?? 0);
+        $productWholesale = (float) $product->wholesale_price;
+
+        if ($variantWholesale <= 0 && $productWholesale <= 0 && $product->wholesales->isEmpty()) {
+            return $this->currentPrice($product, $variant);
+        }
+
+        $variantPrice = (float) ($variantData['price'] ?? 0);
+        $price = match (true) {
+            $variantWholesale > 0 => $variantWholesale,
+            $productWholesale > 0 => $productWholesale,
+            $variantPrice > 0 => $variantPrice,
+            default => (float) $product->price,
+        };
+
+        $tier = $product->wholesales
+            ->filter(fn($w) => $quantity >= (int) $w->amount)
+            ->sortByDesc(fn($w) => (int) $w->amount)
+            ->first();
+
+        return $tier ? $price * (1 - (float) $tier->discount / 100) : $price;
     }
 
     private function validateLine(Product $product, array $line): array

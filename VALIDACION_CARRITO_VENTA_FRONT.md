@@ -7,7 +7,7 @@ Un cliente puede armar el carrito hoy y confirmarlo días después. En el medio 
 Ahora `POST /v1/sales` valida cada producto del carrito contra los datos actuales del admin. Si algo no coincide, **la venta no se crea** y el back responde un `422` con el código `CART_OUT_OF_DATE` y el detalle de qué cambió en cada producto.
 
 - **No cambia nada del carrito ni del request.** Se sigue mandando lo mismo de siempre.
-- Solo aplica a ventas **minoristas** (todo canal salvo `channel_id = 4`, Mayorista). Las mayoristas siguen como hasta ahora.
+- En ventas **minoristas** se valida todo lo de este documento. En las **mayoristas** (`channel_id = 4`) solo se valida el precio: ver [Ventas mayoristas](#ventas-mayoristas).
 - La validación corre antes de crear el cliente o la venta, así que si rebota no queda nada a medio crear y se puede reintentar.
 
 ---
@@ -131,6 +131,24 @@ Si la opción de color o ícono está desactivada en el producto, lo que mande e
 | `El subtotal ($A) no coincide con la suma de los productos ($B).` | `subtotal` difiere en más de $1 de la suma de `unit_price × quantity` de todos los productos. |
 
 Esta clave no lleva `products.N.` adelante. No es un cambio del admin sino un error de cálculo del front: el `subtotal` tiene que ser la suma de las líneas **antes** de cupones y envío. Lo normal es que salga junto con un error de precio, si el front actualizó un precio pero no recalculó el subtotal.
+
+---
+
+## Ventas mayoristas
+
+Con `channel_id = 4` solo se valida el **precio** de cada línea (más de $1 de diferencia rebota) y que el producto y la variante sigan existiendo. No se validan personalización, atributos ni `subtotal` (que puede llevar IVA).
+
+El precio esperado se calcula igual que en la web:
+
+1. `wholesale_price` de la variante si es > 0; si no, el del producto; si no, el precio normal (variante o producto).
+2. Se resta el descuento por cantidad (`wholesales`) del escalón más alto que alcance la cantidad **de esa línea**.
+3. Si el producto no tiene precio mayorista ni escalones, se usa el precio minorista vigente (con oferta).
+
+El error viene en `products.N.product_id`, no en `unit_price`:
+
+`El precio de "X" cambió: ahora es $Y. Quitalo del carrito y volvé a agregarlo.`
+
+Es así porque hoy el front, ante un error de `unit_price`, refresca la línea con el precio **minorista** y la compra volvería a rebotar. Con `product_id` le pide al cliente que quite el producto. Cuando el front sepa refrescar el precio mayorista, se puede pasar a `unit_price`.
 
 ---
 
