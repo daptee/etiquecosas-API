@@ -148,7 +148,7 @@ El error viene en `products.N.product_id`, no en `unit_price`:
 
 `El precio de "X" cambió: ahora es $Y. Quitalo del carrito y volvé a agregarlo.`
 
-Es así porque hoy el front, ante un error de `unit_price`, refresca la línea con el precio **minorista** y la compra volvería a rebotar. Con `product_id` le pide al cliente que quite el producto. Cuando el front sepa refrescar el precio mayorista, se puede pasar a `unit_price`.
+Es así porque hoy el front, ante un error de `unit_price`, refresca la línea con el precio **minorista** y la compra volvería a rebotar. Con `product_id` le pide al cliente que quite el producto. Cuando el front sepa refrescar el precio mayorista, pasa a `unit_price`: ver [VALIDACION_PRECIO_MAYORISTA_FRONT.md](VALIDACION_PRECIO_MAYORISTA_FRONT.md).
 
 ---
 

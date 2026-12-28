@@ -84,10 +84,11 @@ class SaleCartValidationService
      * mayorista vigente. No valida el subtotal porque el front le suma el
      * IVA según el medio de pago.
      *
-     * El error va en "product_id" y no en "unit_price" a propósito: ante un
-     * error de unit_price el front refresca la línea con el precio MINORISTA
-     * y la compra volvería a rebotar; con product_id le pide al cliente que
-     * quite el producto, y al agregarlo de nuevo toma el precio correcto.
+     * El cambio de precio se informa en "product_id" hasta que el front sepa
+     * refrescar el carrito con el precio mayorista: ante un error de
+     * unit_price lo refresca con el MINORISTA y la compra volvería a rebotar;
+     * con product_id le pide al cliente que quite el producto y lo agregue de
+     * nuevo. Con WHOLESALE_CART_PRICE_REFRESH=true va en "unit_price".
      */
     public function validateWholesale(array $lines): ?array
     {
@@ -96,6 +97,7 @@ class SaleCartValidationService
             ->get()
             ->keyBy('id');
 
+        $frontRefreshesPrice = (bool) config('services.wholesale_cart_price_refresh');
         $errors = [];
 
         foreach ($lines as $index => $line) {
@@ -114,11 +116,17 @@ class SaleCartValidationService
 
             $expectedPrice = $this->currentWholesalePrice($product, $variant, (int) $line['quantity']);
             if (abs((float) $line['unit_price'] - $expectedPrice) > self::PRICE_TOLERANCE) {
-                $errors["products.$index.product_id"] = [sprintf(
-                    'El precio de "%s" cambió: ahora es %s. Quitalo del carrito y volvé a agregarlo.',
+                $message = sprintf(
+                    'El precio de "%s" cambió: ahora es %s.',
                     $product->name,
                     $this->formatPrice($expectedPrice)
-                )];
+                );
+
+                if ($frontRefreshesPrice) {
+                    $errors["products.$index.unit_price"] = [$message];
+                } else {
+                    $errors["products.$index.product_id"] = ["$message Quitalo del carrito y volvé a agregarlo."];
+                }
             }
         }
 

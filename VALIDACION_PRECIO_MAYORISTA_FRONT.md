@@ -26,7 +26,7 @@ El request no cambia. Las ventas minoristas siguen igual.
 
 El número de la clave (`products.2`) es la posición de la línea en el array `products` enviado.
 
-En mayoristas, todos los errores vienen en `products.N.product_id`:
+En mayoristas, por ahora todos los errores vienen en `products.N.product_id` (cambia con la [mejora 1](#mejoras-recomendadas)):
 
 | Mensaje | Cuándo |
 |---|---|
@@ -65,6 +65,18 @@ Solo hay que **probarlo** con un usuario mayorista:
 
 1. **Refrescar el carrito con el precio mayorista.** Hoy, ante un error de `unit_price`, la línea se actualiza siempre con el precio minorista. Si el usuario es mayorista (`clientTypeId === 2`), hay que usar el cálculo de arriba y actualizar también `priceOriginal` y `wholesales`, porque se usan para recalcular al cambiar la cantidad.
 
-   Cuando esté listo, **avisar al back**: ahí el error de precio pasa a venir en `products.N.unit_price`, y el cliente ya no tiene que quitar el producto a mano. No conviene cambiarlo antes, porque la compra rebotaría una y otra vez.
+   Con esta mejora, el error de precio pasa a venir en `products.N.unit_price`, y el cliente ya no tiene que quitar el producto a mano:
+
+   ```json
+   "products.2.unit_price": ["El precio de \"Etiquetas para frascos\" cambió: ahora es $3.100,00."]
+   ```
+
+   Los errores de producto o variante borrados siguen en `products.N.product_id`.
+
+   El back ya lo tiene hecho, pero apagado. Los pasos son:
+
+   1. Pedir al back que lo active en el entorno de prueba.
+   2. Implementar y probar la mejora ahí.
+   3. Publicar el front en producción y avisar al back, que lo activa en producción. **En ese orden:** si se activa antes, a los mayoristas con precios viejos les rebota la compra una y otra vez.
 
 2. **Actualizar el precio al volver a agregar un producto.** Si la misma variante con la misma personalización ya está en el carrito, `addToCart` solo suma la cantidad y conserva el precio viejo. Tendría que tomar los datos de precio del producto recién agregado. Aplica también a minoristas.
