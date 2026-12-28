@@ -434,18 +434,18 @@ class SaleController extends Controller
 
         // 🛒 El carrito pudo armarse días antes: se valida contra los datos
         // actuales del admin (producto publicado, variante, atributos,
-        // personalización y precio). Las mayoristas quedan afuera porque su
-        // precio lo calcula el front con reglas que acá no se replican.
-        if ((int) $request->channel_id !== 4) {
-            $cartErrors = app(SaleCartValidationService::class)->validate($request->products, (float) $request->subtotal);
-            if ($cartErrors) {
-                $this->logAudit(null, 'Sale Validation Fail (Create - Cart Out Of Date)', $request->all(), $cartErrors);
-                return $this->error(
-                    'Algunos productos del carrito cambiaron. Revisalo antes de confirmar la compra.',
-                    422,
-                    ['code' => SaleCartValidationService::ERROR_CODE, 'errors' => $cartErrors]
-                );
-            }
+        // personalización y precio). En las mayoristas solo se valida el precio.
+        $cartValidator = app(SaleCartValidationService::class);
+        $cartErrors = (int) $request->channel_id === 4
+            ? $cartValidator->validateWholesale($request->products)
+            : $cartValidator->validate($request->products, (float) $request->subtotal);
+        if ($cartErrors) {
+            $this->logAudit(null, 'Sale Validation Fail (Create - Cart Out Of Date)', $request->all(), $cartErrors);
+            return $this->error(
+                'Algunos productos del carrito cambiaron. Revisalo antes de confirmar la compra.',
+                422,
+                ['code' => SaleCartValidationService::ERROR_CODE, 'errors' => $cartErrors]
+            );
         }
 
         // buscar si existe el cliente por email nada mas no creamos nada aun.
