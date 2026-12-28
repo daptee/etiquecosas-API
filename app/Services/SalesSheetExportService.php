@@ -40,6 +40,9 @@ class SalesSheetExportService
 
     private const MAX_ROWS_PER_LINE = 500;
 
+    /** Las fechas se guardan en UTC; los días de la planilla son en hora Argentina. */
+    public const TZ = 'America/Argentina/Buenos_Aires';
+
     public function __construct(private GoogleSheetsService $sheets)
     {
     }
@@ -141,7 +144,7 @@ class SalesSheetExportService
         $destinations = SheetDestination::where('is_active', true)->with('productConfigs.product', 'productConfigs.destination')->get();
 
         foreach ($destinations as $destination) {
-            $cutoff = now()->startOfDay()->subMonthsNoOverflow(max(1, $destination->retention_months));
+            $cutoff = Carbon::parse(now(self::TZ)->toDateString())->subMonthsNoOverflow(max(1, $destination->retention_months));
 
             $tabs = $destination->productConfigs->map(fn (ProductSheetConfig $c) => $c->resolveTabName());
             if ($destination->isInternal()) {
@@ -176,11 +179,14 @@ class SalesSheetExportService
      */
     private function linesToExport(Carbon $date, array $productIds, array $configIds): array
     {
+        $from = Carbon::parse($date->toDateString(), self::TZ)->setTimezone('UTC');
+        $to = Carbon::parse($date->toDateString(), self::TZ)->endOfDay()->setTimezone('UTC');
+
         $approvedOnDate = DB::table('sales_status_history')
             ->select('sale_id')
             ->where('sale_status_id', 1)
             ->groupBy('sale_id')
-            ->havingRaw('DATE(MIN(date)) = ?', [$date->toDateString()]);
+            ->havingRaw('MIN(date) BETWEEN ? AND ?', [$from->toDateTimeString(), $to->toDateTimeString()]);
 
         $failedLineIds = SheetExportLog::where('status', 'error')->pluck('sale_product_id');
 
@@ -219,7 +225,7 @@ class SalesSheetExportService
         $personalColumns = [];
         $attributeColumns = [];
         $base = [
-            self::COL_DATE => $approvalDate->toDateString(),
+            self::COL_DATE => $approvalDate->copy()->setTimezone(self::TZ)->toDateString(),
             self::COL_ORDER => (int) $line->sale_id,
         ];
 

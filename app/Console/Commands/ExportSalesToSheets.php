@@ -24,7 +24,7 @@ class ExportSalesToSheets extends Command
     {
         $date = $this->option('date')
             ? Carbon::createFromFormat('Y-m-d', $this->option('date'))->startOfDay()
-            : now()->subDay()->startOfDay();
+            : now(SalesSheetExportService::TZ)->subDay()->startOfDay();
         $dryRun = (bool) $this->option('dry-run');
 
         $export = $service->export($date, $dryRun);

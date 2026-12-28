@@ -75,7 +75,7 @@ class SalesWithClientsExport implements FromCollection, WithHeadings, WithMappin
     {
         return [
             $sale->id,
-            $sale->created_at->format('d/m/Y H:i'),
+            $sale->created_at->copy()->setTimezone('America/Argentina/Buenos_Aires')->format('d/m/Y H:i'),
             $sale->status->name ?? '',
             $sale->client->name ?? '',
             $sale->client->lastName ?? '',
