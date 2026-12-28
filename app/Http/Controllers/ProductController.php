@@ -834,7 +834,7 @@ class ProductController extends Controller
             }
             $product->customization()->updateOrCreate(
                 [],
-                ['customization' => $decodedCustomization]
+                ['customization' => $this->normalizeEmptyStringsToNull($decodedCustomization)]
             );
         } else {
             $product->customization()->delete();

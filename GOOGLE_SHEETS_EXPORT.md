@@ -25,7 +25,7 @@ Después las pueden editar a mano. El proceso está pensado para convivir con es
 | Nombre, Apellido, Texto, Lista, Color, Ícono | un dato de personalización por columna (solo los que vinieron cargados) |
 | Un atributo por columna | por ejemplo "Gama de color". Si se llama igual que un dato de personalización, queda "Color (atributo)" |
 
-Entran las ventas cuya **primera aprobación** fue ese día y que hoy no estén Canceladas, Pendientes de pago ni con Pago rechazado.
+Entran las ventas cuya **primera aprobación** fue ese día (de 00:00 a 23:59, hora argentina) y que hoy no estén Canceladas, Pendientes de pago ni con Pago rechazado.
 
 ## Puesta en marcha (una sola vez)
 

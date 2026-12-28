@@ -72,7 +72,7 @@ class SheetExportController extends Controller
             return $this->validationError($validator->errors());
         }
 
-        $date = $request->date ? Carbon::createFromFormat('Y-m-d', $request->date)->startOfDay() : now()->subDay()->startOfDay();
+        $date = $request->date ? Carbon::createFromFormat('Y-m-d', $request->date)->startOfDay() : now(SalesSheetExportService::TZ)->subDay()->startOfDay();
         $dryRun = $request->boolean('dryRun');
 
         try {

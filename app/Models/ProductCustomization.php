@@ -44,6 +44,8 @@ class ProductCustomization extends Model
     {
         $array = parent::toArray();
 
+        // Un máximo vacío ("") se devuelve como null: el front lo toma como
+        // límite 0 y bloquea el botón de agregar al carrito.
         $array['customization'] = [
             'is_details_active' => $this->customization['is_details_active'] ?? 0,
             'is_colors_active' => $this->customization['is_colors_active'] ?? 0,
@@ -53,11 +55,11 @@ class ProductCustomization extends Model
             'is_text_active' => $this->customization['is_text_active'] ?? 0,
             'is_list_active' => $this->customization['is_list_active'] ?? 0,
             'text' => $this->customization['text'] ?? null,
-            'name_max_characters' => $this->customization['name_max_characters'] ?? null,
+            'name_max_characters' => ($this->customization['name_max_characters'] ?? null) ?: null,
             'is_name_mandatory' => $this->customization['is_name_mandatory'] ?? 0,
-            'last_name_max_characters' => $this->customization['last_name_max_characters'] ?? null,
+            'last_name_max_characters' => ($this->customization['last_name_max_characters'] ?? null) ?: null,
             'is_last_name_mandatory' => $this->customization['is_last_name_mandatory'] ?? 0,
-            'text_max_characters' => $this->customization['text_max_characters'] ?? null,
+            'text_max_characters' => ($this->customization['text_max_characters'] ?? null) ?: null,
             'is_text_mandatory' => $this->customization['is_text_mandatory'] ?? 0,
             'is_list_mandatory' => $this->customization['is_list_mandatory'] ?? 0,
             'colors' => $this->colors, // 👈 trae objetos PersonalizationColor

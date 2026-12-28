@@ -2127,8 +2127,7 @@ class SaleController extends Controller
         }
 
         try {
-            $fromDate = Carbon::parse($request->from_date)->startOfDay();
-            $toDate = Carbon::parse($request->to_date)->endOfDay();
+            [$fromDate, $toDate] = $this->argentinaDayRange($request->from_date, $request->to_date);
 
             // Buscar ventas aprobadas (sale_status_id = 1) y en producción (sale_status_id = 2) en el rango de fechas
             $sales = Sale::with('products.product', 'products.variant')
@@ -2139,8 +2138,8 @@ class SaleController extends Controller
             if ($sales->isEmpty()) {
                 return $this->success([], 'No se encontraron ventas aprobadas en el rango de fechas especificado', [
                     'total_sales' => 0,
-                    'from_date' => $fromDate->format('Y-m-d'),
-                    'to_date' => $toDate->format('Y-m-d')
+                    'from_date' => $fromDate->copy()->setTimezone('America/Argentina/Buenos_Aires')->format('Y-m-d'),
+                    'to_date' => $toDate->copy()->setTimezone('America/Argentina/Buenos_Aires')->format('Y-m-d')
                 ]);
             }
 
@@ -2310,8 +2309,8 @@ class SaleController extends Controller
                     'total_sales_processed' => $sales->count(),
                     'total_pdfs_generated' => $totalPdfsGenerated,
                     'sales_with_errors' => count($salesWithErrors),
-                    'from_date' => $fromDate->format('Y-m-d'),
-                    'to_date' => $toDate->format('Y-m-d')
+                    'from_date' => $fromDate->copy()->setTimezone('America/Argentina/Buenos_Aires')->format('Y-m-d'),
+                    'to_date' => $toDate->copy()->setTimezone('America/Argentina/Buenos_Aires')->format('Y-m-d')
                 ]
             );
 
@@ -2348,8 +2347,8 @@ class SaleController extends Controller
 
     public function exportExcel(Request $request)
     {
-        $from = $request->query('start_date') . ' 00:00:00';
-        $to = $request->query('end_date') . ' 23:59:59';
+        $today = now('America/Argentina/Buenos_Aires')->format('Y-m-d');
+        [$from, $to] = $this->argentinaDayRange($request->query('start_date') ?? $today, $request->query('end_date') ?? $today);
 
         $salesExport = new SalesExport($from, $to);
 
@@ -2365,8 +2364,8 @@ class SaleController extends Controller
 
     public function exportWholesaleExcel(Request $request)
     {
-        $from = ($request->query('start_date') ?? '2024-12-01') . ' 00:00:00';
-        $to = ($request->query('end_date') ?? now()->format('Y-m-d')) . ' 23:59:59';
+        $today = now('America/Argentina/Buenos_Aires')->format('Y-m-d');
+        [$from, $to] = $this->argentinaDayRange($request->query('start_date') ?? '2024-12-01', $request->query('end_date') ?? $today);
 
         $export = new WholesaleSalesExport($from, $to);
         $fileName = 'compras-mayoristas_' . now()->format('Ymd_His') . '.xlsx';
@@ -2376,8 +2375,8 @@ class SaleController extends Controller
 
     public function exportSalesWithClients(Request $request)
     {
-        $from = ($request->query('start_date') ?? now()->format('Y-m-d')) . ' 00:00:00';
-        $to = ($request->query('end_date') ?? now()->format('Y-m-d')) . ' 23:59:59';
+        $today = now('America/Argentina/Buenos_Aires')->format('Y-m-d');
+        [$from, $to] = $this->argentinaDayRange($request->query('start_date') ?? $today, $request->query('end_date') ?? $today);
 
         // client_type: 'wholesale' => 2, 'retail' => 1, omitido => null (todos)
         $clientTypeId = null;
@@ -2499,6 +2498,24 @@ class SaleController extends Controller
         return $this->success($sale, 'Asociación removida correctamente');
     }
 
+    /**
+     * Del inicio del día $from al fin del día $to en hora Argentina, en UTC (así se guardan las fechas).
+     *
+     * El panel puede mandar ISO con zona ("...Z"): en ese caso Carbon::parse ignora la zona que se le
+     * pasa, por eso hay que convertir a hora Argentina ANTES de cortar el día.
+     *
+     * @return array{0: Carbon, 1: Carbon}
+     */
+    private function argentinaDayRange(string $from, string $to): array
+    {
+        $tz = 'America/Argentina/Buenos_Aires';
+
+        return [
+            Carbon::parse($from, $tz)->setTimezone($tz)->startOfDay()->setTimezone('UTC'),
+            Carbon::parse($to, $tz)->setTimezone($tz)->endOfDay()->setTimezone('UTC'),
+        ];
+    }
+
     public function getDashboardStats(Request $request)
     {
         try {
@@ -2507,14 +2524,7 @@ class SaleController extends Controller
                 return $this->error('Los parámetros from_date y to_date son requeridos', 400);
             }
 
-            // Parsear fechas desde zona horaria Argentina a UTC
-            $fromDate = Carbon::parse($request->query('from_date'), 'America/Argentina/Buenos_Aires')
-                ->startOfDay()
-                ->setTimezone('UTC');
-
-            $toDate = Carbon::parse($request->query('to_date'), 'America/Argentina/Buenos_Aires')
-                ->endOfDay()
-                ->setTimezone('UTC');
+            [$fromDate, $toDate] = $this->argentinaDayRange($request->query('from_date'), $request->query('to_date'));
 
             // Construir query base: ventas pagadas (no incluir estados 8 y 9) filtradas por fecha de aprobación
             $query = Sale::with([

@@ -65,7 +65,7 @@ class SalesExport implements FromCollection, WithHeadings, WithMapping
         foreach ($sale->products as $productOrder) {
             $rows[] = [
                 $sale->id,
-                $sale->created_at->format('Y-m-d H:i:s'),
+                $sale->created_at->copy()->setTimezone('America/Argentina/Buenos_Aires')->format('Y-m-d H:i:s'),
                 $sale->client->name ?? '',
                 $sale->client->email ?? '',
                 $sale->client->phone ?? '',
