@@ -104,7 +104,7 @@ class SalesSheetExportService
         }
 
         foreach ($groups as $group) {
-            $group['columns'] = array_merge(...$group['columns']);
+            $group['columns'] = self::orderedColumns($group['columns']);
             /** @var SheetDestination $destination */
             $destination = $group['destination'];
             $label = "{$destination->name} / {$group['tab']}";
@@ -335,6 +335,26 @@ class SalesSheetExportService
             $data = json_decode($data, true);
         }
         return is_array($data) ? $data : [];
+    }
+
+    /**
+     * Columnas finales de una pestaña a partir de los bloques [fijas,
+     * personalización, atributos]. Los datos de personalización van siempre
+     * en el mismo orden (Nombre, Apellido, Texto, Lista, Color, Ícono), aunque
+     * la primera venta del día no los traiga todos; los desconocidos, al final.
+     */
+    public static function orderedColumns(array $blocks): array
+    {
+        [$fixed, $personal, $attributes] = $blocks + [[], [], []];
+
+        $canonical = array_merge(array_values(self::FORM_LABELS), ['Color', 'Ícono']);
+        usort($personal, function ($a, $b) use ($canonical) {
+            $ia = array_search($a, $canonical, true);
+            $ib = array_search($b, $canonical, true);
+            return ($ia === false ? PHP_INT_MAX : $ia) <=> ($ib === false ? PHP_INT_MAX : $ib);
+        });
+
+        return array_merge($fixed, $personal, $attributes);
     }
 
     /** Une listas de columnas conservando el orden de aparición. */
