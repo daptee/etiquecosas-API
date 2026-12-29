@@ -134,9 +134,33 @@ Esta clave no lleva `products.N.` adelante. No es un cambio del admin sino un er
 
 ---
 
+## Cupones, envío y estado de la venta
+
+El back también recalcula lo que no es precio de producto. Estos errores vienen con el texto en `message` y el código en `data.code`:
+
+| `data.code` | Cuándo | Qué hacer |
+|---|---|---|
+| `COUPON_INVALID` | El cupón no existe, venció, llegó al máximo de usos, está repetido, no llega al monto mínimo o el `discount_amount` es mayor al que corresponde. | Mostrar `message`, quitar el cupón y recalcular el total. |
+| `SHIPPING_OUT_OF_DATE` | El `shipping_cost` no es una tarifa vigente para ese código postal, o llega en $0 sin alcanzar el mínimo de envío gratis (subtotal menos descuentos). | Usar `data.shipping_cost`, que es el costo vigente, mostrar el nuevo total y volver a confirmar. |
+| `WHOLESALE_NOT_ALLOWED` | `channel_id = 4` y el cliente no es mayorista. | Mostrar `message`. |
+
+- `sale_status_id` se sigue mandando, pero **se ignora**: toda venta nace "Pendiente de pago".
+- `channel_id` solo acepta `1` (Web) y `4` (Mayorista).
+- Los productos en oferta no reciben descuento si el cupón tiene `applies_to_sale_price = false`.
+
+### `POST /v1/mercadopago/create-preference`
+
+Si la venta quedó pendiente y sus precios ya no son los vigentes, responde `422` con `code = "CART_OUT_OF_DATE"` y el detalle en `data.errors`. Hay que actualizar el carrito y crear la venta de nuevo.
+
+### `PUT /v1/sales/change-status/{id}`
+
+El estado que se manda ya no se usa: el back consulta el `payment_id` en Mercado Pago y decide. **Hay que mandar siempre el `payment_id`** que llega en la URL de retorno. Si el pago todavía no se puede confirmar responde `200` con `id`, `sale_status_id` y `total` (sin `client` ni `products`), y la venta la aprueba el webhook.
+
+---
+
 ## Ventas mayoristas
 
-Con `channel_id = 4` solo se valida el **precio** de cada línea (más de $1 de diferencia rebota) y que el producto y la variante sigan existiendo. No se validan personalización, atributos ni `subtotal` (que puede llevar IVA).
+Con `channel_id = 4` solo se valida el **precio** de cada línea (más de $1 de diferencia rebota) y que el producto y la variante sigan existiendo. No se validan personalización ni atributos. El `subtotal` puede ser mayor a la suma de las líneas (por el IVA), pero no menor. El cliente tiene que estar dado de alta como mayorista.
 
 El precio esperado se calcula igual que en la web:
 
@@ -160,9 +184,12 @@ Es así porque hoy el front, ante un error de `unit_price`, refresca la línea c
 | Producto variable sin variante elegida | `Faltan variantes por seleccionar` | `errors` (raíz) | — |
 | **El carrito no coincide con el admin** | `Algunos productos del carrito cambiaron. Revisalo antes de confirmar la compra.` | **`data.errors`** | **`data.code = "CART_OUT_OF_DATE"`** |
 | Compra en $0 sin cupón que lo permita | (mensaje del cupón) | — | `data.code = "FREE_CHECKOUT_NOT_ALLOWED"` (ver [COMPRA_SIN_CARGO_CUPON.md](COMPRA_SIN_CARGO_CUPON.md)) |
+| Cupón no válido o descuento de más | (mensaje del cupón) | — | `data.code = "COUPON_INVALID"` |
+| Costo de envío no vigente | `El costo de envío cambió: ahora es $X.` | — | `data.code = "SHIPPING_OUT_OF_DATE"` |
+| Cliente no mayorista con `channel_id = 4` | `Tu cuenta no está habilitada para compras mayoristas` | — | `data.code = "WHOLESALE_NOT_ALLOWED"` |
 | Mayorista sin stock suficiente | `Stock insuficiente para confirmar el pedido` | `data` | — |
 
-El orden en que se chequean es el de la tabla: si falta un campo obligatorio no se llega a validar el carrito.
+Si falta un campo obligatorio no se llega a validar el carrito, y si el carrito no coincide no se llega a validar cupones ni envío.
 
 ---
 

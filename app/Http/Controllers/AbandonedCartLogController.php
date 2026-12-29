@@ -3,6 +3,7 @@
 namespace App\Http\Controllers;
 
 use App\Models\AbandonedCartLog;
+use App\Services\SaleTotalsValidationService;
 use App\Traits\ApiResponse;
 use Carbon\Carbon;
 use Illuminate\Http\Request;
@@ -32,6 +33,19 @@ class AbandonedCartLogController extends Controller
 
         $sale->load(['products.product.images', 'products.variant', 'shippingMethod', 'client', 'coupons']);
 
+        // El envío pudo cambiar desde que se abandonó: se informa el vigente,
+        // que es el que va a exigir POST /sales.
+        $shippingCost = (float) $sale->shipping_cost;
+        if ($sale->channel_id != 4) {
+            $shippingCost = app(SaleTotalsValidationService::class)->correctShippingCost(
+                (int) $sale->shipping_method_id,
+                $sale->postal_code,
+                (float) $sale->subtotal - (float) $sale->discount_amount,
+                $shippingCost
+            ) ?? $shippingCost;
+        }
+        $total = (float) $sale->total - (float) $sale->shipping_cost + $shippingCost;
+
         $data = [
             'sale_id' => $sale->id,
             // Valor real de la columna: null salvo que ESTA venta sea a su vez
@@ -40,9 +54,9 @@ class AbandonedCartLogController extends Controller
             // arriba (ver CARRITO_ABANDONADO.md).
             'recovered_sale_id' => $sale->recovered_sale_id,
             'subtotal' => $sale->subtotal,
-            'shipping_cost' => $sale->shipping_cost,
+            'shipping_cost' => number_format($shippingCost, 2, '.', ''),
             'shipping_method' => $sale->shippingMethod,
-            'total' => $sale->total,
+            'total' => number_format($total, 2, '.', ''),
             'products' => $sale->products,
             // Cupones que el cliente ya tenía aplicados en el carrito antes de abandonarlo.
             'coupons' => $sale->coupons,

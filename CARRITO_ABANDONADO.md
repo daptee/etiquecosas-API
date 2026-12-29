@@ -98,6 +98,8 @@ GET /api/v1/abandoned-cart/{uid}
 
 **Notas sobre los campos:**
 
+- `shipping_cost` y `total`: si la tarifa de envío cambió desde que se abandonó el carrito, ya vienen con la vigente. Los `unit_price` son los de la compra original: si cambiaron, `POST /v1/sales` lo avisa con `CART_OUT_OF_DATE`.
+
 - `sale_id`: el id de esta venta (la original, la del carrito abandonado). **Es el valor que hay que mandar como `recovered_sale_id` en el `POST /v1/sales`** (ver más abajo) — ojo, cambia de nombre entre uno y otro, no se manda como `sale_id` en el POST.
 - `recovered_sale_id` (en este GET): es el valor real de esa columna para *esta* venta — casi siempre `null`, porque el carrito abandonado normalmente no es a su vez una recuperación de otro. No confundir con lo de arriba: esto no es el dato a reenviar, es solo informativo.
 - `products` es un array con un item por cada producto agregado al carrito (mismo shape que devuelve el resto de la API para líneas de venta: `product` trae el producto completo, `variant` la variante elegida si corresponde).
@@ -141,10 +143,10 @@ POST /api/v1/sales
 }
 ```
 
-**El backend decide qué hacer comparando el carrito que llega contra la venta original** (productos con sus cantidades, método/dirección de envío, y cupones aplicados — el cupón exclusivo `ETIQUECARRITO` no cuenta para esta comparación, aplicarlo solo no se considera "un cambio"):
+**El backend decide qué hacer comparando el carrito que llega contra la venta original** (cliente, productos con sus cantidades, **precios** y personalización, envío, cupones aplicados y total):
 
 - **Si no cambió nada:** no se crea ninguna venta nueva. Se reutiliza la venta **original**: la respuesta de `POST /v1/sales` es esa misma venta (mismo `id`), ahora marcada con `is_recovered_cart: true`. Con esa venta se sigue al flujo de pago de siempre.
-- **Si cambió algo** (otro producto, otra cantidad, otro envío, otro cupón que no sea `ETIQUECARRITO`): se crea una venta **nueva e independiente**, asociada a la original vía `recovered_sale_id`. Es esa venta nueva la que sigue el flujo de pago (puede terminar aprobada, rechazada, etc.).
+- **Si cambió algo** (otro producto, otra cantidad, **un precio actualizado**, otra personalización, otro envío, cualquier cupón nuevo, incluido `ETIQUECARRITO`): se crea una venta **nueva e independiente**, asociada a la original vía `recovered_sale_id`. Es esa venta nueva la que sigue el flujo de pago (puede terminar aprobada, rechazada, etc.).
   - En este caso es la venta **original** (`id: 94500` en el ejemplo) la que queda marcada con `is_recovered_cart: true` — no la nueva. Así siempre se puede identificar, desde la venta original, cuál fue la que disparó una recuperación de carrito.
   - La venta original **no cambia de estado** en ningún caso: sigue "Pendiente de pago" salvo que avance por otro motivo.
 
@@ -160,4 +162,4 @@ Si el `recovered_sale_id` que mandás **no** está en estado "Pendiente de pago"
 2. Pegarle a `GET /api/v1/abandoned-cart/{uid}`.
 3. Si es 200 → mostrar los productos del carrito y permitir continuar la compra (y, si viene `coupon`, ofrecer aplicarlo).
 4. Si es 404 o 410 → mostrar un mensaje de que el carrito no está disponible (con un link al sitio para empezar de cero).
-5. Al confirmar, llamar a `POST /v1/sales` como un checkout normal, pero **mandando siempre `recovered_sale_id` = el `sale_id` que devolvió el GET** (son nombres distintos a propósito, no confundir con el `sale_id` del POST, que es otra cosa). El backend decide solo si reutiliza esa misma venta (no cambió nada) o crea una nueva asociada (cambió algo) — la respuesta trae la venta con la que hay que seguir al pago en cualquiera de los dos casos.
+5. Al confirmar, llamar a `POST /v1/sales` como un checkout normal, pero **mandando siempre `recovered_sale_id` = el `sale_id` que devolvió el GET** (son nombres distintos a propósito, no confundir con el `sale_id` del POST, que es otra cosa). El backend decide solo si reutiliza esa misma venta (no cambió nada) o crea una nueva asociada (cambió algo) — la respuesta trae la venta con la que hay que seguir al pago en cualquiera de los dos casos. **Usar siempre el `id` de esa respuesta** en `create-preference`, nunca el `sale_id` del GET: si los precios cambiaron, la venta original se rechaza con `CART_OUT_OF_DATE`.

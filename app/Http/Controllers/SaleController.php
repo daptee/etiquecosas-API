@@ -30,7 +30,9 @@ use App\Services\CintaCoserService;
 use App\Services\CintaPlancharService;
 use App\Services\EtiquetaService;
 use App\Services\SelloService;
+use App\Services\MercadoPagoPaymentService;
 use App\Services\SaleCartValidationService;
+use App\Services\SaleTotalsValidationService;
 use App\Exceptions\InsufficientStockException;
 use App\Services\StockService;
 use App\Traits\ApiResponse;
@@ -321,24 +323,29 @@ class SaleController extends Controller
         return empty($errors) ? null : $errors;
     }
 
-    // Código del cupón exclusivo que ofrece el Impacto 2 del flujo de carrito
-    // abandonado (ver ProcessAbandonedCarts). Aplicarlo NO cuenta como "cambio"
-    // al recuperar un carrito — es justamente lo que le ofrecimos por mail.
-    private const RECOVERY_COUPON_CODE = 'ETIQUECARRITO';
-
     // 📌 Compara el carrito que llega en el request contra una venta existente
     // (usado para decidir si recuperar un carrito abandonado "sin cambios"
-    // reutiliza la venta original, o si hay que crear una nueva asociada)
-    private function cartMatchesSale(Request $request, Sale $sale): bool
+    // reutiliza la venta original, o si hay que crear una nueva asociada).
+    // Se cobra lo que tiene guardado la venta reutilizada, así que precios y
+    // totales también tienen que coincidir: si no, se cobraría el precio viejo.
+    private function cartMatchesSale(Request $request, Sale $sale, Client $client, float $expectedTotal): bool
     {
+        if ($sale->client_id != $client->id
+            || abs((float) $sale->total - $expectedTotal) > 0.01
+            || abs((float) $sale->shipping_cost - (float) $request->shipping_cost) > 0.01) {
+            return false;
+        }
+
         $requestProductsSignature = collect($request->products)
-            ->map(fn($p) => ($p['product_id'] ?? '') . ':' . ($p['variant_id'] ?? '') . ':' . ($p['quantity'] ?? ''))
+            ->map(fn($p) => $this->lineSignature($p))
             ->sort()
             ->values()
             ->implode('|');
 
         $saleProductsSignature = $sale->products
-            ->map(fn($p) => $p->product_id . ':' . ($p->variant_id ?? '') . ':' . $p->quantity)
+            ->map(fn($p) => $this->lineSignature($p->only([
+                'product_id', 'variant_id', 'quantity', 'unit_price', 'customization_data', 'selected_attributes',
+            ])))
             ->sort()
             ->values()
             ->implode('|');
@@ -357,24 +364,38 @@ class SaleController extends Controller
             return false;
         }
 
-        // El cupón de recuperación (ETIQUECARRITO) se excluye de la comparación:
-        // aplicarlo es parte esperada de la recuperación, no un cambio real.
         $requestCouponCodes = collect($request->coupons ?? [])
             ->pluck('coupon_code')
             ->when($request->coupon_code, fn($collection) => $collection->push($request->coupon_code))
             ->filter()
-            ->reject(fn($code) => strcasecmp($code, self::RECOVERY_COUPON_CODE) === 0)
             ->unique()
             ->sort()
             ->values();
 
         $saleCouponCodes = $sale->coupons->pluck('code')
-            ->reject(fn($code) => strcasecmp($code, self::RECOVERY_COUPON_CODE) === 0)
             ->unique()
             ->sort()
             ->values();
 
         return $requestCouponCodes->all() === $saleCouponCodes->all();
+    }
+
+    private function lineSignature(array $line): string
+    {
+        $attributes = collect($line['selected_attributes'] ?? [])
+            ->map(fn($a) => ($a['attribute_id'] ?? '') . '=' . ($a['attribute_value_id'] ?? ''))
+            ->sort()
+            ->implode(',');
+        $customization = app(SaleCartValidationService::class)->decodeCustomization($line['customization_data'] ?? null);
+
+        return implode(':', [
+            $line['product_id'] ?? '',
+            $line['variant_id'] ?? '',
+            $line['quantity'] ?? '',
+            number_format((float) ($line['unit_price'] ?? 0), 2, '.', ''),
+            $attributes,
+            md5(json_encode($customization)),
+        ]);
     }
 
     // 📌 Crear una venta
@@ -388,7 +409,8 @@ class SaleController extends Controller
             'client_address' => 'nullable|string|max:255',
             'client_locality_id' => 'nullable|integer|exists:localities,id',
             'client_postal_code' => 'nullable|string|max:20',
-            'channel_id' => 'required|integer|exists:channels,id',
+            // Endpoint público: solo Web (1) y Mayorista (4).
+            'channel_id' => 'required|integer|in:1,4',
             'external_id' => 'nullable|string|max:255',
             'shipping_address' => 'nullable|string|max:255',
             'shipping_locality_id' => 'nullable|integer|exists:localities,id',
@@ -426,6 +448,9 @@ class SaleController extends Controller
             return $this->validationError($validator->errors());
         }
 
+        // Toda venta de la web nace "Pendiente de pago": el estado no lo decide el front.
+        $request->merge(['sale_status_id' => 8]);
+
         $variantErrors = $this->validateVariantSelection($request->products);
         if ($variantErrors) {
             $this->logAudit(null, 'Sale Validation Fail (Create - Missing Variant)', $request->all(), $variantErrors);
@@ -437,7 +462,7 @@ class SaleController extends Controller
         // personalización y precio). En las mayoristas solo se valida el precio.
         $cartValidator = app(SaleCartValidationService::class);
         $cartErrors = (int) $request->channel_id === 4
-            ? $cartValidator->validateWholesale($request->products)
+            ? $cartValidator->validateWholesale($request->products, (float) $request->subtotal)
             : $cartValidator->validate($request->products, (float) $request->subtotal);
         if ($cartErrors) {
             $this->logAudit(null, 'Sale Validation Fail (Create - Cart Out Of Date)', $request->all(), $cartErrors);
@@ -460,6 +485,48 @@ class SaleController extends Controller
                 $this->logAudit(null, 'Sale Validation Fail (Create - Invalid Phone)', $request->all(), $phoneErrors);
                 return $this->validationError($phoneErrors);
             }
+        }
+
+        $existingClient = Client::withTrashed()->firstWhere('email', $request->client_mail);
+
+        // Las ventas mayoristas se aprueban sin pago, con precio mayorista:
+        // solo para clientes dados de alta como mayoristas en el admin.
+        if ((int) $request->channel_id === 4 && (int) $existingClient?->client_type_id !== 2) {
+            $this->logAudit(null, 'Sale Validation Fail (Create - Not Wholesale Client)', $request->all(), 'El cliente no es mayorista');
+            return $this->error('Tu cuenta no está habilitada para compras mayoristas', 422, ['code' => 'WHOLESALE_NOT_ALLOWED']);
+        }
+
+        // Los descuentos y el envío los calcula el front: se recalculan acá.
+        $totalsValidator = app(SaleTotalsValidationService::class);
+        $appliedCoupons = $request->coupons
+            ?: ($request->coupon_code ? [$request->only('coupon_code', 'discount_amount')] : []);
+        $couponError = $totalsValidator->validateCoupons(
+            $appliedCoupons,
+            $request->products,
+            (float) $request->subtotal,
+            (float) $request->shipping_cost,
+            $existingClient,
+            $request->recovered_sale_id ? (int) $request->recovered_sale_id : null
+        );
+        if ($couponError) {
+            $this->logAudit(null, 'Sale Validation Fail (Create - Coupon)', $request->all(), $couponError);
+            return $this->error($couponError, 422, ['code' => SaleTotalsValidationService::COUPON_ERROR_CODE]);
+        }
+
+        // Las mayoristas coordinan el envío aparte (siempre llega en $0).
+        $correctShipping = (int) $request->channel_id === 4 ? null : $totalsValidator->correctShippingCost(
+            (int) $request->shipping_method_id,
+            $request->shipping_postal_code,
+            (float) $request->subtotal - $this->requestedDiscountTotal($request),
+            (float) $request->shipping_cost
+        );
+        if ($correctShipping !== null) {
+            $this->logAudit(null, 'Sale Validation Fail (Create - Shipping)', $request->all(), ['shipping_cost' => $correctShipping]);
+            return $this->error(
+                'El costo de envío cambió: ahora es $' . number_format($correctShipping, 2, ',', '.') . '.',
+                422,
+                ['code' => SaleTotalsValidationService::SHIPPING_ERROR_CODE, 'shipping_cost' => $correctShipping]
+            );
         }
 
         // buscar si existe el cliente por email nada mas no creamos nada aun.
@@ -569,8 +636,8 @@ class SaleController extends Controller
         // ventas del admin, no se mezclan. La ORIGINAL siempre queda marcada
         // is_recovered_cart = true (identifica cuál venta fue la recuperada) y
         // su sale_status_id nunca se toca acá.
-        // - Si el carrito llega sin cambios (mismos productos, envío y
-        //   cupones que la original): no se crea nada nuevo, se reutiliza la
+        // - Si el carrito llega sin cambios (mismos productos, precios, envío,
+        //   cupones y total que la original): no se crea nada nuevo, se reutiliza la
         //   original para que sea ella la que siga el flujo de pago.
         // - Si algo cambió: se crea una venta nueva asociada (más abajo) y es
         //   esa la que sigue el flujo de pago.
@@ -583,7 +650,7 @@ class SaleController extends Controller
                 $recoveredParentSale = $possibleParent;
                 $recoveredParentSale->load('products', 'coupons');
 
-                if ($this->cartMatchesSale($request, $recoveredParentSale)) {
+                if ($this->cartMatchesSale($request, $recoveredParentSale, $client, (float) $expectedStoredTotal)) {
                     $recoveredParentSale->is_recovered_cart = true;
                     $recoveredParentSale->save();
 
@@ -912,111 +979,74 @@ class SaleController extends Controller
         return $this->success($sale, 'Venta eliminada correctamente');
     }
 
-    // 📌 Cambiar estado de venta
+    /**
+     * 📌 Vuelta de Mercado Pago (público, lo llama la web con el payment_id).
+     *
+     * El estado que manda la web no se usa: manda lo que diga Mercado Pago del
+     * pago. Si no se puede confirmar, la venta queda como está y la resuelve
+     * el webhook. Los cambios de estado del admin van por changeStatusAdmin.
+     */
     public function changeStatus(Request $request, $id)
     {
         $sale = Sale::findOrFail($id);
-        $saleStatusOld = $sale->sale_status_id;
 
-        // 🔒 IMPORTANTE: Verificar que el status 1 (aprobado) solo se asigne UNA VEZ
-        if ($request->sale_status_id == 1 && $sale->hasBeenApproved()) {
-            $this->logAudit(Auth::user() ?? null, 'Sale Status Change Ignored', $request->all(), 'La venta ya fue aprobada anteriormente. Se ignora el cambio de status.');
+        $payments = app(MercadoPagoPaymentService::class);
+        $payment = $payments->find($request->payment_id);
 
-            // Continuar sin actualizar el status, pero cargar la venta con sus relaciones
-            $sale->load(['client', 'products.product', 'products.variant', 'shippingMethod', 'locality', 'products.variant', 'statusHistory']);
-            return $this->success($sale, 'La venta ya fue aprobada anteriormente');
+        if (!$payment || !$payments->belongsTo($payment, $sale)) {
+            $this->logAudit(null, 'Sale Status Change Ignored', $request->all(), 'El pago no existe o no corresponde a la venta');
+            // Sin un pago propio de la venta no se devuelven datos del cliente.
+            return $this->success($sale->only(['id', 'sale_status_id', 'total']), 'El pago todavía no está confirmado');
         }
 
-        $sale->sale_status_id = $request->sale_status_id;
-        $sale->save();
+        $relations = ['client', 'products.product', 'products.variant', 'shippingMethod', 'locality', 'statusHistory'];
 
-        $sale->load(['client', 'products.product', 'products.variant', 'shippingMethod', 'locality']);
+        if ($sale->hasBeenApproved()) {
+            $this->logAudit(null, 'Sale Status Change Ignored', $request->all(), 'La venta ya fue aprobada anteriormente. Se ignora el cambio de status.');
+            return $this->success($sale->load($relations), 'La venta ya fue aprobada anteriormente');
+        }
 
-        if ($sale->sale_status_id == 2) { // estado "en producción"
-            Mail::to($sale->client->email)->send(new OrderProductionsMail($sale));
-            // Guardar historial
+        $status = $payment['status'] ?? null;
+
+        if ($status === 'rejected' && $sale->sale_status_id == 8) {
+            $sale->update(['sale_status_id' => 9]);
             SaleStatusHistory::create([
                 'sale_id' => $sale->id,
-                'sale_status_id' => $request->sale_status_id,
+                'sale_status_id' => 9,
                 'date' => Carbon::now(),
             ]);
-        }
-
-        if ($sale->sale_status_id == 3 && $sale->shipping_method_id != 1) { // envío a domicilio estado "enviado"
-            Mail::to($sale->client->email)->send(new OrderSendMail($sale));
-            // Guardar historial
-            SaleStatusHistory::create([
-                'sale_id' => $sale->id,
-                'sale_status_id' => $request->sale_status_id,
-                'date' => Carbon::now(),
-            ]);
-        }
-
-        if ($sale->sale_status_id == 3 && $sale->shipping_method_id == 1) { // retiro por local estado "Listo para retirar"
-            Mail::to($sale->client->email)->send(new OrderWithdrawMail($sale));
-            // Guardar historial
-            SaleStatusHistory::create([
-                'sale_id' => $sale->id,
-                'sale_status_id' => $request->sale_status_id,
-                'date' => Carbon::now(),
-            ]);
-        }
-
-        if ($sale->sale_status_id == 6) { // estado "Pedido casi listo"
-            Mail::to($sale->client->email)->send(new OrderAlmostReadyMail($sale));
-            // Guardar historial
-            SaleStatusHistory::create([
-                'sale_id' => $sale->id,
-                'sale_status_id' => $request->sale_status_id,
-                'date' => Carbon::now(),
-            ]);
-        }
-
-        if ($sale->sale_status_id == 4 && $sale->shipping_method_id != 1) { // estado "Entregado"
-            Mail::to($sale->client->email)->send(new OrderRetiredMail($sale));
-            // Guardar historial
-            SaleStatusHistory::create([
-                'sale_id' => $sale->id,
-                'sale_status_id' => $request->sale_status_id,
-                'date' => Carbon::now(),
-            ]);
-        }
-
-        if ($sale->sale_status_id == 7 && $sale->shipping_method_id == 1) { // estado "Retirado"
-            Mail::to($sale->client->email)->send(new OrderRetiredMail($sale));
-            // Guardar historial
-            SaleStatusHistory::create([
-                'sale_id' => $sale->id,
-                'sale_status_id' => $request->sale_status_id,
-                'date' => Carbon::now(),
-            ]);
-        }
-
-        if ($sale->sale_status_id == 5) { // estado "Cancelado"
-            if ($sale->hasBeenApproved()) {
-                StockService::restoreStock($sale);
+        } elseif ($status === 'approved' && in_array($sale->sale_status_id, [8, 9])) {
+            if (!$payments->covers($payment, $sale)) {
+                Log::error('Pago menor al total de la venta: no se aprueba', [
+                    'sale_id' => $sale->id,
+                    'payment_id' => $request->payment_id,
+                    'expected' => $payments->expectedAmount($sale),
+                ]);
+                $this->logAudit(null, 'Sale Status Change Rejected - Amount Mismatch', $request->all(), $sale);
+                return $this->success($sale->load($relations), 'El pago todavía no está confirmado');
             }
-            SaleStatusHistory::create([
-                'sale_id' => $sale->id,
-                'sale_status_id' => 5,
-                'date' => Carbon::now(),
-            ]);
-        }
 
-        if ($sale->sale_status_id == 1 && $saleStatusOld != 1) {
-            Log::channel('meta_capi')->info('[changeStatus] Venta aprobada → disparando CAPI', ['sale_id' => $sale->id]);
-            try {
-                $this->approveSale($sale);
-            } catch (InsufficientStockException $e) {
-                $sale->sale_status_id = $saleStatusOld;
-                $sale->save();
-                return $this->error('Stock insuficiente para confirmar el pedido', 422, $e->getErrors());
+            // Si falta stock no se toca nada: la venta ya está paga y la
+            // aprueba el webhook, que registra el faltante.
+            $sale->load(['products.product', 'products.variant']);
+            $stockErrors = StockService::validateStock($sale);
+            if (!empty($stockErrors)) {
+                return $this->error('Stock insuficiente para confirmar el pedido', 422, $stockErrors);
+            }
+
+            if ($sale->claimApproval()) {
+                Log::channel('meta_capi')->info('[changeStatus] Venta aprobada → disparando CAPI', ['sale_id' => $sale->id]);
+                try {
+                    $this->approveSale($sale);
+                } catch (InsufficientStockException $e) {
+                    $sale->update(['sale_status_id' => 8]);
+                    return $this->error('Stock insuficiente para confirmar el pedido', 422, $e->getErrors());
+                }
             }
         }
 
-        $sale->load(['products.variant', 'statusHistory']);
-
-        $this->logAudit(Auth::user() ?? null, 'Update Status Sale', $request->all(), $sale);
+        $sale->load($relations);
+        $this->logAudit(null, 'Update Status Sale', $request->all(), $sale);
         return $this->success($sale, 'Estado de venta actualizada correctamente');
     }
 

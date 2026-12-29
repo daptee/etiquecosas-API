@@ -137,6 +137,22 @@ class Sale extends Model
     }
 
     /**
+     * Pasa la venta a Aprobado solo si sigue pendiente o rechazada. El webhook
+     * y la vuelta de Mercado Pago llegan casi juntos: solo uno obtiene true,
+     * y ese es el que manda los mails y descuenta stock.
+     */
+    public function claimApproval(): bool
+    {
+        $claimed = static::whereKey($this->id)
+            ->whereIn('sale_status_id', [8, 9])
+            ->update(['sale_status_id' => 1]) === 1;
+
+        $this->refresh();
+
+        return $claimed;
+    }
+
+    /**
      * Verifica si la venta ya fue aprobada (status 1) alguna vez en su historial
      *
      * @return bool

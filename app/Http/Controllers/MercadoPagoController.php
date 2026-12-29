@@ -10,7 +10,9 @@ use App\Services\BandaService;
 use App\Services\CintaCoserService;
 use App\Services\CintaPlancharService;
 use App\Services\EtiquetaService;
+use App\Services\MercadoPagoPaymentService;
 use App\Services\ProductPdfResolverService;
+use App\Services\SaleCartValidationService;
 use App\Services\SelloService;
 use App\Services\StockService;
 use App\Mail\OrderSummaryMail;
@@ -46,6 +48,22 @@ class MercadoPagoController extends Controller
             return response()->json(['error' => 'La venta no esta disponible'], 400);
         }
 
+
+        // La venta pudo quedar pendiente con precios viejos: nunca se cobra un
+        // precio que ya no es el vigente. Las mayoristas no pasan por acá.
+        if ($sale->channel_id == 1) {
+            $priceErrors = app(SaleCartValidationService::class)->outdatedPrices($sale);
+            if ($priceErrors) {
+                $this->logAudit(null, 'Preference Rejected - Outdated Prices', $request->all(), $priceErrors);
+                $message = 'Algunos productos del carrito cambiaron. Revisalo antes de confirmar la compra.';
+                return response()->json([
+                    'error' => $message,
+                    'message' => $message,
+                    'code' => SaleCartValidationService::ERROR_CODE,
+                    'data' => ['code' => SaleCartValidationService::ERROR_CODE, 'errors' => $priceErrors],
+                ], 422);
+            }
+        }
 
         // Preparar items
         $items = [];
@@ -206,19 +224,13 @@ class MercadoPagoController extends Controller
             }
 
             // Consultar el pago a la API de Mercado Pago para obtener detalles
-            $response = Http::withToken(config('services.mercadopago.token'))
-                ->get("https://api.mercadopago.com/v1/payments/{$paymentId}");
+            $payments = app(MercadoPagoPaymentService::class);
+            $paymentData = $payments->find($paymentId);
 
-            if (!$response->successful()) {
-                Log::error('Error al consultar pago en MP', [
-                    'payment_id' => $paymentId,
-                    'status' => $response->status(),
-                    'response' => $response->body()
-                ]);
+            if (!$paymentData) {
+                Log::error('Error al consultar pago en MP', ['payment_id' => $paymentId]);
                 return response()->json(['error' => 'Payment not found'], 404);
             }
-
-            $paymentData = $response->json();
 
             Log::info('Datos del pago obtenidos', [
                 'payment_id' => $paymentId,
@@ -317,11 +329,32 @@ class MercadoPagoController extends Controller
                     ], 200);
                 }
 
+                // 🔒 El monto pagado tiene que cubrir el total de la venta.
+                if (!$payments->covers($paymentData, $sale)) {
+                    Log::error('Pago menor al total de la venta: no se aprueba', [
+                        'sale_id' => $sale->id,
+                        'payment_id' => $paymentId,
+                        'paid' => $paymentData['transaction_amount'] ?? null,
+                        'expected' => $payments->expectedAmount($sale),
+                    ]);
+                    $this->logAudit(null, 'Webhook MercadoPago - Amount Mismatch', $request->all(), $sale);
+
+                    return response()->json([
+                        'status' => 'ignored',
+                        'message' => 'Paid amount does not cover the sale total'
+                    ], 200);
+                }
+
                 Log::info('Pago aprobado, cambiando estado de venta', ['sale_id' => $sale->id]);
 
                 // Cambiar estado a "Aprobado" (1)
-                $sale->sale_status_id = 1;
-                $sale->save();
+                if (!$sale->claimApproval()) {
+                    return response()->json([
+                        'status' => 'success',
+                        'message' => 'Sale already approved previously',
+                        'sale_id' => $sale->id
+                    ], 200);
+                }
 
                 // Guardar historial de estado
                 SaleStatusHistory::create([

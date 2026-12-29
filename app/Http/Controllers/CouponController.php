@@ -12,6 +12,7 @@ use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Validator;
 use Illuminate\Validation\Rule;
+use App\Services\SaleTotalsValidationService;
 use App\Traits\FindObject;
 use App\Traits\ApiResponse;
 use App\Traits\Auditable;
@@ -396,17 +397,14 @@ class CouponController extends Controller
         // Validación de usos por código
         if (
             $coupon->max_use_per_code > 0 &&
-            $coupon->sales()->whereNotIn('sale_status_id', [5, 8, 9])->count() >= $coupon->max_use_per_code
+            app(SaleTotalsValidationService::class)->couponUses($coupon) >= $coupon->max_use_per_code
         ) {
             return $this->error('Este cupón alcanzó el máximo de usos permitidos', 400);
         }
 
         // Validación de usos por usuario
         if ($clientId && $coupon->max_use_per_user > 0) {
-            $usesByClient = $coupon->sales()
-                ->where('client_id', $clientId)
-                ->whereNotIn('sale_status_id', [5, 8, 9])
-                ->count();
+            $usesByClient = app(SaleTotalsValidationService::class)->couponUses($coupon, (int) $clientId);
 
             if ($usesByClient >= $coupon->max_use_per_user) {
                 return $this->error('Ya has usado este cupón el máximo de veces permitidas', 400);

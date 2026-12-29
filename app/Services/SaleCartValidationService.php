@@ -4,6 +4,7 @@ namespace App\Services;
 
 use App\Models\Product;
 use App\Models\ProductVariant;
+use App\Models\Sale;
 use Carbon\Carbon;
 use Illuminate\Support\Collection;
 
@@ -28,6 +29,8 @@ class SaleCartValidationService
     // precio de 33354.23): se tolera hasta $1 de diferencia por unidad.
     private const PRICE_TOLERANCE = 1.0;
     private const SUBTOTAL_TOLERANCE = 1.0;
+
+    public const IVA_FACTOR = 1.21;
 
     /**
      * Campos de texto de la personalización: clave en customization_data.form
@@ -81,15 +84,15 @@ class SaleCartValidationService
 
     /**
      * Ventas mayoristas: solo valida que el precio de cada línea sea el
-     * mayorista vigente. No valida el subtotal porque el front le suma el
-     * IVA según el medio de pago.
+     * mayorista vigente y que el subtotal no sea menor a la suma de las
+     * líneas (puede ser mayor: el front le suma el IVA según el medio de pago).
      *
      * El error va en "product_id" y no en "unit_price" a propósito: ante un
      * error de unit_price el front refresca la línea con el precio MINORISTA
      * y la compra volvería a rebotar; con product_id le pide al cliente que
      * quite el producto, y al agregarlo de nuevo toma el precio correcto.
      */
-    public function validateWholesale(array $lines): ?array
+    public function validateWholesale(array $lines, float $subtotal): ?array
     {
         $products = Product::with(['variants', 'wholesales'])
             ->whereIn('id', collect($lines)->pluck('product_id')->unique())
@@ -117,6 +120,42 @@ class SaleCartValidationService
                 $errors["products.$index.product_id"] = [sprintf(
                     'El precio de "%s" cambió: ahora es %s. Quitalo del carrito y volvé a agregarlo.',
                     $product->name,
+                    $this->formatPrice($expectedPrice)
+                )];
+            }
+        }
+
+        $sum = collect($lines)->sum(fn($l) => (float) $l['unit_price'] * (int) $l['quantity']);
+        if ($subtotal < $sum - self::SUBTOTAL_TOLERANCE) {
+            $errors['subtotal'] = [sprintf(
+                'El subtotal (%s) no coincide con la suma de los productos (%s).',
+                $this->formatPrice($subtotal),
+                $this->formatPrice($sum)
+            )];
+        }
+
+        return empty($errors) ? null : $errors;
+    }
+
+    /**
+     * Precios vencidos de una venta minorista ya creada: una venta pendiente
+     * se puede pagar días después de haberse armado.
+     */
+    public function outdatedPrices(Sale $sale): ?array
+    {
+        $errors = [];
+
+        foreach ($sale->products->values() as $index => $line) {
+            if (!$line->product || ($line->variant_id && !$line->variant)) {
+                $errors["products.$index.product_id"] = ['El producto ya no está disponible.'];
+                continue;
+            }
+
+            $expectedPrice = $this->currentPrice($line->product, $line->variant);
+            if (abs((float) $line->unit_price - $expectedPrice) > self::PRICE_TOLERANCE) {
+                $errors["products.$index.unit_price"] = [sprintf(
+                    'El precio de "%s" cambió: ahora es %s.',
+                    $line->product->name,
                     $this->formatPrice($expectedPrice)
                 )];
             }
@@ -228,6 +267,15 @@ class SaleCartValidationService
         );
     }
 
+    /** Si el precio vigente es de oferta. */
+    public function isOnSale(Product $product, ?ProductVariant $variant): bool
+    {
+        $variantPrice = (float) (($variant?->variant ?? [])['price'] ?? 0);
+        $regularPrice = $variantPrice > 0 ? $variantPrice : (float) $product->price;
+
+        return $this->currentPrice($product, $variant) < $regularPrice;
+    }
+
     private function priceWithDiscount(float $price, $discounted, $start, $end): float
     {
         $discounted = (float) ($discounted ?? 0);
@@ -335,7 +383,7 @@ class SaleCartValidationService
     /**
      * customization_data llega como JSON (a veces doblemente codificado).
      */
-    private function decodeCustomization($raw): array
+    public function decodeCustomization($raw): array
     {
         for ($i = 0; $i < 2 && is_string($raw); $i++) {
             $raw = json_decode($raw, true);

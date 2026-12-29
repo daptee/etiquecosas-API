@@ -65,7 +65,7 @@ Route::get('/export-sales-sheets', [SheetExportController::class, 'cron']);
 // Auth
 Route::post('login', [LoginController::class, 'login']);
 Route::post('forgot-password', [LoginController::class, 'forgotPassword']);
-Route::post('create-admin-user', [UserController::class, 'store']);
+Route::middleware('jwt.auth')->post('create-admin-user', [UserController::class, 'store']);
 
 // Facebook/Meta Catalog Feed - Public route (outside v1 prefix for clean URL)
 Route::get('/meta-catalog', [FacebookFeedController::class, 'generateFeed'])->name('meta.catalog');

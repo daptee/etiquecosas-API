@@ -34,7 +34,7 @@ En mayoristas, todos los errores vienen en `products.N.product_id`:
 | `La variante elegida de "X" ya no está disponible.` | La variante se borró. |
 | `El producto ya no está disponible.` | El producto se borró. |
 
-No se validan la personalización, los atributos ni el `subtotal` (se puede seguir mandando con IVA).
+No se validan la personalización ni los atributos. El `subtotal` se puede seguir mandando con IVA, pero no puede ser menor a la suma de las líneas.
 
 ## Cómo se calcula el precio esperado
 
